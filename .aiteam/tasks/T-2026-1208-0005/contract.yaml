@@ -1,0 +1,51 @@
+task_id: T-2026-1208-0005
+requester: chairman
+owner: amao
+branch: aiteam/p0-0005-runbook
+goal_text: >
+  Produce a concise P0 operations and acceptance runbook that explains how to
+  start and stop the stack, run the independent acceptance runner, use the gate,
+  and what evidence the chairman should inspect.
+acceptance:
+  - id: A1
+    type: file
+    path: docs/p0-operations-runbook.md
+    expect: exists and sha256 recorded
+    must_contain:
+      - "start_all.sh"
+      - "stop_all.sh"
+      - "Acceptance Runner"
+      - "Gate"
+      - "high-risk"
+  - id: A2
+    type: test
+    command: "bash scripts/run_tests.sh"
+    expect: "exit_code=0"
+    timeout: 600
+  - id: A3
+    type: file
+    path: docs/p0-acceptance-report.md
+    expect: exists and sha256 recorded
+    must_contain:
+      - "PASS"
+      - "UNVERIFIED"
+      - "high-risk"
+      - "evidence"
+constraints:
+  forbid:
+    - deploy_production
+    - send_external_message
+    - delete_data
+  scope:
+    env: local
+    paths: ["docs/**", "tests/**"]
+budget:
+  max_tokens: 150000
+  max_cost_usd: 3
+  max_wallclock_min: 45
+  max_rework: 2
+gates:
+  - id: G1
+    action: push_test_branch
+    mode: allow_with_evidence
+status: NEW

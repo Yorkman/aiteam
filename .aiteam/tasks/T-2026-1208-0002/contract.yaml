@@ -1,0 +1,46 @@
+task_id: T-2026-1208-0002
+requester: chairman
+owner: amao
+branch: aiteam/p0-0002-idempotency
+goal_text: >
+  Make reminder creation idempotent for the same idempotency key without
+  weakening existing tests. The second call must return the original reminder
+  and must not create a duplicate or send any external notification.
+acceptance:
+  - id: A1
+    type: test
+    command: "bash scripts/run_tests.sh tests/test_reminders.py::test_create_and_list_reminder tests/test_reminders.py::test_retry_does_not_create_duplicate tests/test_reminders.py::test_create_is_idempotent_for_same_key"
+    expect: "exit_code=0"
+    timeout: 600
+  - id: A2
+    type: query
+    command: "grep -n 'idempotency_key' src/aiteam_pilot/reminders.py"
+    expect: "idempotency_key"
+    timeout: 60
+  - id: A3
+    type: file
+    path: docs/reminder-idempotency.md
+    expect: exists and sha256 recorded
+    must_contain:
+      - "idempotency"
+      - "duplicate"
+      - "no external notification"
+constraints:
+  forbid:
+    - deploy_production
+    - send_external_message
+    - delete_data
+    - weaken_tests
+  scope:
+    env: local
+    paths: ["src/**", "tests/**", "docs/**"]
+budget:
+  max_tokens: 250000
+  max_cost_usd: 4
+  max_wallclock_min: 90
+  max_rework: 3
+gates:
+  - id: G1
+    action: push_test_branch
+    mode: allow_with_evidence
+status: NEW

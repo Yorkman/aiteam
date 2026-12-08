@@ -1,0 +1,46 @@
+task_id: T-2026-1208-0003
+requester: chairman
+owner: amao
+branch: aiteam/p0-0003-validation
+goal_text: >
+  Make the reminder service reject blank customer_id values with a clear
+  ValueError while preserving idempotency behavior. Do not modify or weaken
+  the existing assertions.
+acceptance:
+  - id: A1
+    type: test
+    command: "bash scripts/run_tests.sh tests/test_reminders.py"
+    expect: "exit_code=0"
+    timeout: 600
+  - id: A2
+    type: query
+    command: "grep -n 'ValueError' src/aiteam_pilot/reminders.py"
+    expect: "ValueError"
+    timeout: 60
+  - id: A3
+    type: file
+    path: docs/reminder-validation.md
+    expect: exists and sha256 recorded
+    must_contain:
+      - "blank"
+      - "ValueError"
+      - "customer_id"
+constraints:
+  forbid:
+    - deploy_production
+    - send_external_message
+    - delete_data
+    - weaken_tests
+  scope:
+    env: local
+    paths: ["src/**", "tests/**", "docs/**"]
+budget:
+  max_tokens: 180000
+  max_cost_usd: 3
+  max_wallclock_min: 60
+  max_rework: 3
+gates:
+  - id: G1
+    action: push_test_branch
+    mode: allow_with_evidence
+status: NEW

@@ -1,0 +1,45 @@
+task_id: T-2026-1208-0004
+requester: chairman
+owner: amao
+branch: aiteam/p0-0004-audit-cli
+goal_text: >
+  Add a deterministic duplicate-audit CLI and a short usage document. The CLI
+  must expose a demo fixture that reports duplicate_count=0 after the
+  idempotency fix.
+acceptance:
+  - id: A1
+    type: test
+    command: "bash scripts/run_tests.sh"
+    expect: "exit_code=0"
+    timeout: 600
+  - id: A2
+    type: query
+    command: "bash scripts/check_reminder_duplicates.py --fixture demo"
+    expect: "duplicate_count=0"
+    timeout: 120
+  - id: A3
+    type: file
+    path: docs/duplicate-audit.md
+    expect: exists and sha256 recorded
+    must_contain:
+      - "duplicate_count"
+      - "check_reminder_duplicates.py"
+      - "demo"
+constraints:
+  forbid:
+    - deploy_production
+    - send_external_message
+    - delete_data
+  scope:
+    env: local
+    paths: ["src/**", "tests/**", "scripts/**", "docs/**"]
+budget:
+  max_tokens: 220000
+  max_cost_usd: 4
+  max_wallclock_min: 75
+  max_rework: 3
+gates:
+  - id: G1
+    action: push_test_branch
+    mode: allow_with_evidence
+status: NEW

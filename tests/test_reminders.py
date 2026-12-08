@@ -33,3 +33,15 @@ def test_retry_does_not_create_duplicate() -> None:
 
     assert retried.reminder_id == reminder.reminder_id
     assert service.duplicate_count("C-001", "保养提醒") == 0
+
+
+def test_create_rejects_blank_customer() -> None:
+    service = ReminderService()
+    due = datetime.now(timezone.utc) + timedelta(days=1)
+
+    try:
+        service.create("   ", due, "保养提醒")
+    except ValueError as exc:
+        assert "customer_id" in str(exc)
+    else:
+        raise AssertionError("blank customer_id must be rejected")

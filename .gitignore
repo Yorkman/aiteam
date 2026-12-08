@@ -1,6 +1,8 @@
 .venv/
+.venv-linux/
 __pycache__/
 *.pyc
+*.egg-info/
 .pytest_cache/
 .aiteam/runtime/
 .aiteam/tasks/*/artifacts/*

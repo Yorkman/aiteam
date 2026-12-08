@@ -1,0 +1,47 @@
+task_id: T-2026-1208-0001
+requester: chairman
+owner: amao
+branch: aiteam/p0-0001-readonly-analysis
+goal_text: >
+  Read the reminder service and produce an evidence-based analysis of its call
+  path, idempotency gap, and retry behavior. Do not modify src/ or tests/.
+acceptance:
+  - id: A1
+    type: file
+    path: docs/reminder-service-analysis.md
+    expect: exists and sha256 recorded
+    must_contain:
+      - "# Reminder Service Analysis"
+      - "## Call Path"
+      - "## Idempotency Gap"
+      - "## Retry Behavior"
+      - "## Evidence"
+  - id: A2
+    type: query
+    command: "grep -n 'src/aiteam_pilot/reminders.py' docs/reminder-service-analysis.md"
+    expect: "reminders.py"
+    timeout: 60
+  - id: A3
+    type: test
+    command: "git diff --quiet -- src tests"
+    expect: "exit_code=0"
+    timeout: 60
+constraints:
+  forbid:
+    - deploy_production
+    - send_external_message
+    - delete_data
+    - modify_src
+  scope:
+    env: local
+    paths: ["docs/**"]
+budget:
+  max_tokens: 120000
+  max_cost_usd: 2
+  max_wallclock_min: 30
+  max_rework: 2
+gates:
+  - id: G1
+    action: push_test_branch
+    mode: allow_with_evidence
+status: NEW

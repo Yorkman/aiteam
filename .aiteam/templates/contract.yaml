@@ -1,0 +1,32 @@
+task_id: T-YYYY-MMDD-NNNN
+requester: chairman
+owner: amao
+goal_text: >
+  Describe the result, not the implementation steps.
+acceptance:
+  - id: A1
+    type: test
+    command: ".venv/bin/python -m pytest -q"
+    expect: "exit_code=0"
+  - id: A2
+    type: file
+    path: "docs/example.md"
+    expect: "exists and sha256 recorded"
+constraints:
+  forbid:
+    - deploy_production
+    - send_external_message
+    - delete_data
+  scope:
+    env: local
+    paths: ["src/**", "tests/**", "docs/**"]
+budget:
+  max_tokens: 250000
+  max_cost_usd: 4
+  max_wallclock_min: 90
+  max_rework: 3
+gates:
+  - id: G1
+    action: push_test_branch
+    mode: allow_with_evidence
+status: NEW

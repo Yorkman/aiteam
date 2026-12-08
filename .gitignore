@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.aiteam/runtime/
+.aiteam/tasks/*/artifacts/*
+!.aiteam/tasks/*/artifacts/.gitkeep
+.env
+.DS_Store

@@ -1,0 +1,22 @@
+version: 1
+default: deny
+deny:
+  - deploy_production
+  - send_external_message
+  - payment
+  - refund
+  - contract_sign
+  - invoice_issue
+  - delete_data
+  - change_permissions
+  - rotate_credentials
+  - write_production_db
+  - install_connector
+  - install_mcp
+  - install_skill
+allow_with_evidence:
+  - create_local_branch
+  - commit_local
+  - run_tests
+  - write_task_artifacts
+  - push_test_branch

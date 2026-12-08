@@ -1,0 +1,10 @@
+README.md
+pyproject.toml
+src/aiteam_pilot/__init__.py
+src/aiteam_pilot/reminders.py
+src/aiteam_pilot.egg-info/PKG-INFO
+src/aiteam_pilot.egg-info/SOURCES.txt
+src/aiteam_pilot.egg-info/dependency_links.txt
+src/aiteam_pilot.egg-info/requires.txt
+src/aiteam_pilot.egg-info/top_level.txt
+tests/test_reminders.py

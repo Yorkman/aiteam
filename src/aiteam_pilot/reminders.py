@@ -25,6 +25,7 @@ class ReminderService:
 
     def __init__(self) -> None:
         self._reminders: Dict[str, Reminder] = {}
+        self._idempotency: Dict[str, Reminder] = {}
         self._sequence = 0
 
     def create(
@@ -34,7 +35,9 @@ class ReminderService:
         message: str,
         idempotency_key: Optional[str] = None,
     ) -> Reminder:
-        del idempotency_key
+        if idempotency_key is not None and idempotency_key in self._idempotency:
+            return self._idempotency[idempotency_key]
+
         self._sequence += 1
         reminder = Reminder(
             reminder_id=f"R-{self._sequence:06d}",
@@ -43,6 +46,8 @@ class ReminderService:
             message=message,
         )
         self._reminders[reminder.reminder_id] = reminder
+        if idempotency_key is not None:
+            self._idempotency[idempotency_key] = reminder
         return reminder
 
     def list_for_customer(self, customer_id: str) -> List[Reminder]:

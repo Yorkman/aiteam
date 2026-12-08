@@ -7,8 +7,10 @@
 - 仓库根目录：`/mnt/pilot`
 - 合同目录：`/mnt/pilot/.aiteam/tasks/<task_id>/contract.yaml`
 - 验收器：`/mnt/pilot/scripts/acceptance_runner.py`（由董事长侧独立运行，你不要修改它）
+- 验收入口：`bash scripts/run_acceptance.sh <task_id>`（对上面那个验收器的包装，任选其一）
 - 测试入口：`bash scripts/run_tests.sh`
 - 环境准备：`bash scripts/bootstrap_test_env.sh`
+- 你的过程产物：`/mnt/pilot/.aiteam/runtime/<task_id>/`（不受合同路径限制，但必须放在这里）
 
 ## 你的七项责任
 

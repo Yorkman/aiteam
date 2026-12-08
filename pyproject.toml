@@ -6,11 +6,11 @@ build-backend = "setuptools.build_meta"
 name = "aiteam-pilot"
 version = "0.1.0"
 description = "Minimal pilot service for the AMAO AI CEO acceptance loop"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "pyyaml>=6.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

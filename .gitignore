@@ -5,6 +5,10 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .aiteam/runtime/
+.aiteam/tasks/*/verification.json
+.aiteam/tasks/*/gate.jsonl
+.aiteam/tasks/*/events.jsonl
+.aiteam/tasks/*/status
 .aiteam/tasks/*/artifacts/*
 !.aiteam/tasks/*/artifacts/.gitkeep
 .env

@@ -14,7 +14,7 @@ acceptance:
     timeout: 600
   - id: A2
     type: query
-    command: "bash scripts/check_reminder_duplicates.py --fixture demo"
+    command: "./scripts/check_reminder_duplicates.py --fixture demo"
     expect: "duplicate_count=0"
     timeout: 120
   - id: A3

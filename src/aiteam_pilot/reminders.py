@@ -35,6 +35,9 @@ class ReminderService:
         message: str,
         idempotency_key: Optional[str] = None,
     ) -> Reminder:
+        if not customer_id or not customer_id.strip():
+            raise ValueError("customer_id must not be blank")
+
         if idempotency_key is not None and idempotency_key in self._idempotency:
             return self._idempotency[idempotency_key]
 

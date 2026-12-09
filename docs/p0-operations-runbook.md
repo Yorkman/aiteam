@@ -143,3 +143,88 @@ Real examples already present in the repo: `docs/reminder-service-analysis.md`,
 `docs/reminder-idempotency.md`, `docs/reminder-validation.md`, and
 `docs/duplicate-audit.md`, with their hashes recorded in each task's
 `verification.json`.
+
+## 6. Where the DeerFlow database actually lives (CRITICAL)
+
+Since 2026-12-09 12:26, `deerflow.db` is **not** authoritative in the
+repo-side directory `deer-flow/backend/.deer-flow/data/`. It lives in the
+Docker named volume `aiteam-gateway-data`, mounted over
+`/app/backend/.deer-flow/data` inside the gateway container:
+
+```
+volume /var/lib/docker/volumes/aiteam-gateway-data/_data
+    -> /app/backend/.deer-flow/data      (VM-native ext4)
+```
+
+**Why.** The whole `.deer-flow` tree is a virtiofs bind mount from macOS.
+SQLite runs in WAL mode and keeps its `-shm` shared-memory mapping there; that
+mapping intermittently fails with `sqlite3.OperationalError: disk I/O error`,
+which the skills layer re-raises as
+`UNAVAILABLE: Cannot verify durable skill enrollment`. The failure aborts
+agent assembly (no tools, no sandbox) and breaks sandbox acquisition, so the
+bot reports "沙箱起不来 / bash 不可用". Before the fix the gateway log held
+16 `disk I/O error` events and 24 enrollment failures; after the fix, 0.
+
+**Consequences — read before touching anything:**
+
+- `deer-flow/backend/.deer-flow/data/deerflow.db` on the macOS host is a
+  **stale pre-migration copy**. Do not inspect it, restore from it, or treat
+  its contents as current.
+- `stop_all.sh` calls `deploy.sh down` **without** `-v`, so the volume
+  survives every stop/start cycle. **Never** run `docker compose down -v` or
+  `docker volume rm aiteam-gateway-data` — that deletes all runs, threads,
+  memory, channel bindings and acceptance state.
+- Back up the **volume**, not the host directory (run on the macOS host):
+
+```bash
+docker run --rm -v aiteam-gateway-data:/src \
+  -v "$HOME/WorkBuddy/aiteam-runtime":/dst alpine:3.20 \
+  sh -c 'cp /src/deerflow.db /dst/deerflow-backup-$(date +%Y%m%d).db'
+```
+
+- To roll back: remove the `aiteam-gateway-data` volume entry (and the top
+  level `volumes:` block) from `deer-flow/docker/docker-compose.dood.yaml`,
+  then restart. The host directory becomes authoritative again — but the
+  intermittent I/O fault returns. Upstream code is untouched.
+
+## 7. Troubleshooting: "沙箱起不来 / bash 不可用"
+
+Typical symptoms reported by the bot: `failed to become ready within timeout
+at http://<VM_IP>:8080`, `docker exec ... netproxy ... timed out after 15
+seconds`, and `Cannot verify durable skill enrollment`.
+
+Check in this order (all commands on the macOS host):
+
+```bash
+# 1. Is the database readable? A disk I/O error here is the usual root cause.
+docker exec deer-flow-gateway /app/backend/.venv/bin/python -c \
+  "import sqlite3; c=sqlite3.connect('/app/backend/.deer-flow/data/deerflow.db',timeout=5); print(c.execute('pragma integrity_check').fetchone()[0])"
+
+# 2. Any recent I/O / enrollment failures?
+docker logs --since 30m deer-flow-gateway 2>&1 | \
+  grep -E "disk I/O error|Cannot verify durable skill enrollment"
+
+# 3. Is data/ on the ext4 volume rather than virtiofs?
+docker inspect deer-flow-gateway \
+  -f '{{range .Mounts}}{{.Type}} {{.Source}} -> {{.Destination}}{{println}}{{end}}' \
+  | grep 'deer-flow/data'
+
+# 4. Are the sandbox sidecars present?
+docker ps -a --format '{{.Names}}\t{{.Status}}' | grep -E 'sandbox|netproxy'
+```
+
+If step 3 does not show a `volume` mount, re-apply §6. If it does, restart
+once (`cd deer-flow && bash scripts/deploy.sh start`) and probe end to end:
+
+```bash
+cd /Users/yangpeng/WorkBuddy/aiteam-runtime/pilot
+.venv/bin/python scripts/deerflow_api.py --model deepseek-flash \
+  --thread "probe-$(date +%s)" --out /tmp/probe.json \
+  --prompt 'Use the bash tool to run: echo alive && ls /mnt/pilot/docs | head -5. Reply with the raw output only.'
+```
+
+A healthy reply contains `alive` and the docs filenames; the gateway log shows
+`Starting container using docker: docker run ...` with no `timed out` and no
+`disk I/O error`. The first probe after a restart takes about 1 minute because
+the sandbox and netproxy containers are created from scratch; later probes
+reuse them and take seconds.

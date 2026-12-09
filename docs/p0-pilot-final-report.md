@@ -18,7 +18,7 @@ V4 方案在本机跑通闭环：DeepSeek + 企业微信 + DeerFlow 单指挥台
 | 容器运行时 | Colima 0.10.3 VM（4 CPU / 6 GiB / 40 GiB，`vz`），Docker 29.5.2，无 sudo |
 | 指挥台 | DeerFlow 2.0，锁定 commit `9ecc73c9`，UI `http://localhost:2026`（仅 127.0.0.1） |
 | 模型 | `deepseek-flash`（评审/轻任务）、`deepseek-v4-pro`（执行任务） |
-| 渠道 | 企业微信智能机器人（WS 已连，`wecom: enabled+running`，待董事长完成 `/connect` 身份绑定） |
+| 渠道 | 企业微信智能机器人（WS 已连，`wecom: enabled+running`；身份绑定已于 2026-12-09 完成，见 §9） |
 | 沙箱 | AIO 沙箱 `all-in-one-sandbox:1.11.0`，DooD，`/mnt/pilot` 双向挂载，出网 allowlist |
 | 仓库 | `github.com/Yorkman/aiteam`，分支 `init`（本地已合并 5 条 `aiteam/p0-*`） |
 
@@ -80,7 +80,8 @@ V4 方案在本机跑通闭环：DeepSeek + 企业微信 + DeerFlow 单指挥台
 
 ## 7. 未完成 / 需要董事长动作
 
-1. **企业微信身份绑定**（10 分钟有效码，需董事长在企微里发一条 `/connect <code>`）。
+1. ~~**企业微信身份绑定**~~ — **已于 2026-12-09 完成**（`channel_connections` 1 条
+   `connected`，外部身份 `YangPeng`；确认语修复见 §9）。此项不再是待办。
 2. **GitHub 远程推送**：HTTPS 无凭据、SSH 公钥未授权，5 条分支只落在本地。
    需要在 GitHub 添加部署公钥或提供 PAT 后执行 `git push origin init`。
 3. 已知限制：本机 DNS 为 fake-IP 模式，白名单只能按域名放行、不能按真实 IP 校验；
@@ -92,3 +93,33 @@ V4 方案在本机跑通闭环：DeepSeek + 企业微信 + DeerFlow 单指挥台
 2. 解决 GitHub 凭据，把 `init` 与 5 条任务分支推上去，让成果可追溯、可协作。
 3. 把合同模板固化成「小帽出合同 → 阿茂执行 → 验收器判定 → Gate 放行」的日更流程，
    跑满 5 个工作日再评估是否扩到财务共享 / 电商 / 供应链三条真实业务线。
+
+## 9. 上线后运行期修复（2026-12-09 上午，董事长侧补记）
+
+本报告 §1–§8 记录的是 2026-12-09 00:56 的交付状态。此后企微投入真实使用，
+连续暴露三个运行期问题，均已定位并验证关闭：
+
+| # | 时间 | 现象 | 根因 | 处置 | 验证 |
+|---|---|---|---|---|---|
+| 1 | 10:02–10:04 | 两条 `/connect` 绑定成功但收不到确认语，日志 `errcode=40008 invalid message type` | 该企微租户拒 `text` 类型回包，而 `stream` 类型实际可用（此处纠正了最初"stream 被拒"的误判） | 确认语改用 `reply_stream(finish=True)`；撤掉先前误加的"stream 失败降级 text"补丁（该补丁会在 stream 偶发超时时永久切断链路） | 12:0x 两条中文确认语正常显示 |
+| 2 | 11:52 | 一句「你现在能正常工作吗」耗时 **6 分钟**，后续消息被回 `This conversation is already processing another request` | `channels.session.context` 给企微 IM 默认开了 `thinking_enabled` / `is_plan_mode` / `subagent_enabled`，一次问答触发 3 次模型往返（89s + 136s + 111s） | 三项关闭，改轻量上下文；P0 任务派发走 API 自带 context，规划能力不受影响。配置备份 `config.yaml.bak-20261209-1200` | 轻量问答实测 **5.1 秒**；日志确认三项为 False |
+| 3 | 12:0x–12:20 | 阿茂报告「不能完全能工作——沙箱起不来」：netproxy `timed out after 15 seconds`、`http://192.168.5.1:8080` readiness 超时 | **表象是沙箱，根因在数据库**：`.deer-flow` 整体走 virtiofs，SQLite WAL 的 `-shm` 映射间歇性报 `sqlite3.OperationalError: disk I/O error`，被 skills 层升级成 `Cannot verify durable skill enrollment`，导致 agent 组装阶段即失败，沙箱自然无从创建 | 用一致性快照把 `deerflow.db`（202 MB / 58 表 / integrity ok）迁到 VM 本地 ext4 named volume `aiteam-gateway-data`，在 `docker-compose.dood.yaml` 中覆盖挂载 `data/`；上游代码零改动 | 迁移后 `disk I/O error` **0** 次、enrollment 失败 **0** 次、15s 超时 **0** 次；真实 bash 任务返回 `alive` + 7 个 docs 文件 + `init`；沙箱与 netproxy 容器均 Up；5 份合同复验 **15/15 PASS**、测试 4/4 通过、企微 WS 重新认证、绑定保留 |
+
+**这次故障对治理机制的实证价值**：阿茂的自报「沙箱起不来、请宿主重启容器」
+在**现象层正确、根因层错误**。董事长侧没有照做（重启容器只会暂时掩盖），而是
+抓完整堆栈定位到 SQLite 层，再一次性根治。这与 V4「独立验收器不采信执行方自述」
+的原则一致——**执行方报告只能当线索，不能当结论**，是上线后第一次真实演练。
+
+新增可审计改动（均为本地、可回滚）：
+
+| 文件 | 改动 |
+|---|---|
+| `deer-flow/docker/docker-compose.dood.yaml` | 追加 `aiteam-gateway-data:/app/backend/.deer-flow/data` 覆盖挂载 + 顶层 `volumes:` 声明（另含企微确认语补丁的只读挂载） |
+| `deer-flow/backend/app/channels/wecom.py` | 绑定确认语改走 `reply_stream(finish=True)` |
+| `deer-flow/config.yaml` | 企微会话 `thinking/plan/subagent` 三项关闭 |
+| `pilot/scripts/wecom_bind.py` | `new` / `status` / `wait` 三个子命令，免手工调 API 重发绑定码 |
+| `pilot/docs/p0-operations-runbook.md` | 新增 §6 数据库位置与备份、§7 沙箱不可用排查清单 |
+
+运维红线已写入 runbook：`stop_all.sh` 用不带 `-v` 的 `down`，volume 会保留；
+**禁止** `docker compose down -v` 或 `docker volume rm aiteam-gateway-data`。
+备份对象是 volume，不再是宿主 `deer-flow/backend/.deer-flow/data/`（那份已是迁移前的陈旧副本）。

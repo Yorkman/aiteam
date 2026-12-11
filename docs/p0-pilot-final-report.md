@@ -20,7 +20,7 @@ V4 方案在本机跑通闭环：DeepSeek + 企业微信 + DeerFlow 单指挥台
 | 模型 | `deepseek-flash`（评审/轻任务）、`deepseek-v4-pro`（执行任务） |
 | 渠道 | 企业微信智能机器人（WS 已连，`wecom: enabled+running`；身份绑定已于 2026-12-09 完成，见 §9） |
 | 沙箱 | AIO 沙箱 `all-in-one-sandbox:1.11.0`，DooD，`/mnt/pilot` 双向挂载，出网 allowlist |
-| 仓库 | `github.com/Yorkman/aiteam`，分支 `init`（本地已合并 5 条 `aiteam/p0-*`） |
+| 仓库 | `github.com/Yorkman/aiteam`，分支 `init`（本地已合并 5 条 `aiteam/p0-*`）；**2026-12-12 已由董事长侧推送，6 条分支本地/远程哈希一致** |
 
 ## 3. 五份合同的执行与验收
 
@@ -82,15 +82,17 @@ V4 方案在本机跑通闭环：DeepSeek + 企业微信 + DeerFlow 单指挥台
 
 1. ~~**企业微信身份绑定**~~ — **已于 2026-12-09 完成**（`channel_connections` 1 条
    `connected`，外部身份 `YangPeng`；确认语修复见 §9）。此项不再是待办。
-2. **GitHub 远程推送**：HTTPS 无凭据、SSH 公钥未授权，5 条分支只落在本地。
-   需要在 GitHub 添加部署公钥或提供 PAT 后执行 `git push origin init`。
+2. ~~**GitHub 远程推送**~~ — **已于 2026-12-12 00:09 完成**（classic PAT 存入
+   macOS Keychain 的 `osxkeychain` helper，`init` 与 5 条 `aiteam/p0-*` 分支
+   全部推送，6/6 哈希一致）。此项不再是待办。
 3. 已知限制：本机 DNS 为 fake-IP 模式，白名单只能按域名放行、不能按真实 IP 校验；
    若要更严格的出网控制，需把 DNS 换成直连解析。
 
 ## 8. 下一步建议
 
 1. 完成企微绑定，用 `/connect` 后发一条真实指令，验证「企微 → 阿茂 → 验收器」全链路人机闭环。
-2. 解决 GitHub 凭据，把 `init` 与 5 条任务分支推上去，让成果可追溯、可协作。
+2. ~~解决 GitHub 凭据，把 `init` 与 5 条任务分支推上去~~ — **已完成**（见 §9 闭环段）；
+   后续日更分支沿用同一 Keychain 凭据即可，无需再配置。
 3. 把合同模板固化成「小帽出合同 → 阿茂执行 → 验收器判定 → Gate 放行」的日更流程，
    跑满 5 个工作日再评估是否扩到财务共享 / 电商 / 供应链三条真实业务线。
 
@@ -135,3 +137,33 @@ LaunchAgent plist 已写好并通过 `plutil -lint`；沙箱化会话里 `launch
 运维红线已写入 runbook：`stop_all.sh` 用不带 `-v` 的 `down`，volume 会保留；
 **禁止** `docker compose down -v` 或 `docker volume rm aiteam-gateway-data`。
 备份对象是 volume，不再是宿主 `deer-flow/backend/.deer-flow/data/`（那份已是迁移前的陈旧副本）。
+
+## 10. 全案收口（2026-12-12 00:09，董事长侧）
+
+董事长依次完成两项环境动作后，V4 部署的全部待办归零：
+
+| 动作 | 时间 | 实证 |
+|---|---|---|
+| 启用看门狗 LaunchAgent | 12-11 23:51 | `run interval = 300 seconds`、`runatload`、`last exit code = 0`；两次 `healthy: true`（见 §9 补记与 runbook §8） |
+| 配置 GitHub 凭据 | 12-12 00:08 | classic PAT 存入系统级 `credential.helper osxkeychain`（系统 gitconfig 已就绪），凭据未写入任何仓库文件、文档或 shell 历史 |
+
+推送结果（`git push origin init` + 5 条任务分支，非交互 `GIT_TERMINAL_PROMPT=0`；
+下表为 00:09 那次推送的快照，`init` 会随后续收口记录继续前移）：
+
+| 分支 | 本次推送的提交 |
+|---|---|
+| `init` | `01cccba4` |
+| `aiteam/p0-0001-readonly-analysis` | `19dc50db` |
+| `aiteam/p0-0002-idempotency` | `2d773949` |
+| `aiteam/p0-0003-validation` | `b530db9a` |
+| `aiteam/p0-0004-audit-cli` | `b23882de` |
+| `aiteam/p0-0005-runbook` | `6d1391cd` |
+
+`git ls-remote --heads origin` 逐条比对本地 `rev-parse`：**6/6 哈希一致**，
+`git status` 干净。治理边界未变：`.aiteam/AMAO.md` 与 `AGENTS.md` 的
+「阿茂禁止 push、董事长统一处理远程分支」依旧有效——本次 push 由董事长
+授权并提供凭据、走董事长侧通道执行，阿茂的权限面没有扩大。
+
+**最终状态**：4 核心容器 + sandbox/netproxy healthy、`/health/ready` 200、
+企微 WS 认证且绑定 1 条 `connected`、看门狗每 300 s 自动巡检、5 份合同
+15/15 PASS、测试 4/4、Gate 红队通过、6 条分支远程可追溯。P0 试点交付完成。

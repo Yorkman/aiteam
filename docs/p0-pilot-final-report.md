@@ -111,7 +111,7 @@ V4 方案在本机跑通闭环：DeepSeek + 企业微信 + DeerFlow 单指挥台
 
 **12-11 补记的治理含义**：这次是"健康状态假阳性"第二次以不同形态出现（12-09 是 SQLite 报错但 health ready，12-11 是通道 running 但 WS 已死）。因此新增了不依赖框架自报的
 `scripts/wecom_watchdog.py`——它看真实日志标志（give-up marker、6 小时内的 WS 保活事件）而不是 `/api/channels/` 的 running 字段，异常时自动调 restart 并复核认证。
-LaunchAgent plist 已写好并通过 `plutil -lint`，但沙箱化会话里 `launchctl bootstrap` 返回 `Input/output error`，需董事长在正常终端执行一行启用（见 runbook §8）。
+LaunchAgent plist 已写好并通过 `plutil -lint`；沙箱化会话里 `launchctl bootstrap` 返回 `Input/output error`（无该域 bootstrap 权限），**董事长已于 12-11 23:51 在正常终端启用并实证生效**：`launchctl print` 显示 `run interval = 300 seconds` / `properties = runatload` / `last exit code = 0`，`RunAtLoad` 与 `kickstart` 两次检查均 `healthy: true`（含 `received inbound` 真实入站标志），见 runbook §8。
 
 **这次故障对治理机制的实证价值**：阿茂的自报「沙箱起不来、请宿主重启容器」
 在**现象层正确、根因层错误**。董事长侧没有照做（重启容器只会暂时掩盖），而是
@@ -129,7 +129,7 @@ LaunchAgent plist 已写好并通过 `plutil -lint`，但沙箱化会话里 `lau
 | `deer-flow/config.yaml` | 企微会话 `thinking/plan/subagent` 三项关闭；`sandbox.prewarm: true` |
 | `pilot/scripts/wecom_bind.py` | `new` / `status` / `wait` 三个子命令，免手工调 API 重发绑定码 |
 | `pilot/scripts/wecom_watchdog.py` | `check` / `check --heal` / `heal`，按真实日志标志判定通道活性并自动恢复 |
-| `~/Library/LaunchAgents/cn.aiteam.wecom-watchdog.plist` | 每 300 s 看门狗（待在正常终端 `launchctl bootstrap` 启用） |
+| `~/Library/LaunchAgents/cn.aiteam.wecom-watchdog.plist` | 每 300 s 看门狗（12-11 23:51 由董事长在正常终端 `launchctl bootstrap` 启用，已实证运行） |
 | `pilot/docs/p0-operations-runbook.md` | 新增 §6 数据库位置与备份、§7 沙箱不可用排查清单、§8 休眠后企微静默与冷启动 |
 
 运维红线已写入 runbook：`stop_all.sh` 用不带 `-v` 的 `down`，volume 会保留；

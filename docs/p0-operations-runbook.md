@@ -294,15 +294,25 @@ It checks the channels API, looks for the fatal give-up marker in the last
 60 minutes of gateway logs, and requires a real WS liveness event within 6 h;
 on failure it calls the restart endpoint and verifies `Authentication
 successful`. A LaunchAgent plist is provided at
-`~/Library/LaunchAgents/cn.aiteam.wecom-watchdog.plist` (every 300 s). It was
-written and passes `plutil -lint`, but `launchctl bootstrap/load` returned
-`Input/output error` from the sandboxed session; load it from a normal user
-terminal:
+`~/Library/LaunchAgents/cn.aiteam.wecom-watchdog.plist` (every 300 s).
+`launchctl bootstrap` returns `Input/output error` when run from the agent's
+sandboxed session (no bootstrap capability in that domain), so the chairman
+loaded it from a normal user terminal on 2026-12-11 23:51:
 
 ```bash
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/cn.aiteam.wecom-watchdog.plist
-launchctl list | grep aiteam
+launchctl print gui/$(id -u)/cn.aiteam.wecom-watchdog   # verifies registration
+launchctl kickstart gui/$(id -u)/cn.aiteam.wecom-watchdog  # optional immediate run
 ```
+
+**Verified active.** `plutil -lint` OK; `launchctl print` reports
+`run interval = 300 seconds`, `properties = runatload`, `last exit code = 0`.
+`RunAtLoad` produced a check at 23:51:35 and a `kickstart` at 23:52:50; both
+wrote `healthy: true` (no fatal markers, WS liveness `Authentication
+successful` / `WebSocket connection established` / `received inbound`) to
+`/tmp/aiteam-wecom-watchdog-launchd.log` and `CHECK healthy` to
+`/tmp/aiteam-wecom-watchdog.log`. Note `launchctl list | grep aiteam` may show
+nothing from an isolated session — use `launchctl print gui/<uid>/<label>`.
 
 To remove: `launchctl bootout gui/$(id -u)/cn.aiteam.wecom-watchdog` and delete
 the plist.

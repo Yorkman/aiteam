@@ -225,6 +225,72 @@ cd /Users/yangpeng/WorkBuddy/aiteam-runtime/pilot
 
 A healthy reply contains `alive` and the docs filenames; the gateway log shows
 `Starting container using docker: docker run ...` with no `timed out` and no
-`disk I/O error`. The first probe after a restart takes about 1 minute because
-the sandbox and netproxy containers are created from scratch; later probes
-reuse them and take seconds.
+`disk I/O error`. A cold probe after a VM/idle period takes several minutes —
+see §8 — while later probes in the same thread reuse the warm-pool container.
+
+## 8. WeCom goes silent after the Mac sleeps (2026-12-11)
+
+**Symptom.** Messages sent in WeCom get no reply, yet
+`GET /api/channels/` still reports `{"wecom": {"enabled": true, "running": true}}`
+and `/health/ready` is `ready`. Gateway logs contain no inbound events at all.
+
+**Root cause chain.**
+
+1. The Mac sleeps; the SDK misses two heartbeats and declares the WS dead.
+2. `aibot` SDK defaults to `max_reconnect_attempts=10` with exponential backoff
+   capped at 30 s, so after roughly 5 minutes it logs
+   `Max reconnect attempts reached (10), giving up` and **never retries again**.
+3. The channel service keeps reporting `running: true` — a false-positive health
+   status. Every subsequent inbound message is silently dropped.
+
+**Fix (applied).** `deer-flow/backend/app/channels/wecom.py` now constructs the
+SDK client with `max_reconnect_attempts=-1` (infinite retry; backoff capped at
+30 s, counter resets on a successful connection). Verified in-container:
+default `10`, patched `-1`.
+
+**Immediate recovery** (no gateway restart needed):
+
+```bash
+cd /Users/yangpeng/WorkBuddy/aiteam-runtime/pilot
+python3 scripts/wecom_watchdog.py heal
+# equivalent: POST /api/channels/wecom/restart  (restart_channel rebuilds the
+# channel instance, so the patched WSClient is picked up)
+```
+
+**Watchdog (second line of defence).**
+
+```bash
+python3 scripts/wecom_watchdog.py check          # JSON health report
+python3 scripts/wecom_watchdog.py check --heal  # auto-heal when unhealthy
+```
+
+It checks the channels API, looks for the fatal give-up marker in the last
+60 minutes of gateway logs, and requires a real WS liveness event within 6 h;
+on failure it calls the restart endpoint and verifies `Authentication
+successful`. A LaunchAgent plist is provided at
+`~/Library/LaunchAgents/cn.aiteam.wecom-watchdog.plist` (every 300 s). It was
+written and passes `plutil -lint`, but `launchctl bootstrap/load` returned
+`Input/output error` from the sandboxed session; load it from a normal user
+terminal:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/cn.aiteam.wecom-watchdog.plist
+launchctl list | grep aiteam
+```
+
+To remove: `launchctl bootout gui/$(id -u)/cn.aiteam.wecom-watchdog` and delete
+the plist.
+
+**Related: slow first command after a cold start.** The sandbox image is
+13.1 GB and each acquisition adds ~13 virtiofs bind mounts; on this VM a cold
+`docker run` needs several minutes. Upstream hardcodes
+`SANDBOX_LOCAL_PROVIDER_READY_TIMEOUT = 60`, so the container was destroyed
+just as it came up and every acquisition looped forever
+(`failed to become ready within timeout at http://192.168.5.1:8080` with
+`502 Bad Gateway` from netproxy). The patched `backend.py` widens the deadline
+to 240 s (mounted via the dood overlay) and `config.yaml` now sets
+`sandbox.prewarm: true` to overlap startup with the first model call. A measured
+cold start plus first bash command took ~338 s; subsequent commands in the
+*same* WeCom thread reuse the warm-pool container and are fast. WeCom stream
+messages expire after 10 minutes (`846608`), so keep long tasks on the
+task-dispatch + Acceptance Runner path.

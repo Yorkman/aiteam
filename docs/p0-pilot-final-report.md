@@ -105,6 +105,13 @@ V4 方案在本机跑通闭环：DeepSeek + 企业微信 + DeerFlow 单指挥台
 | 2 | 11:52 | 一句「你现在能正常工作吗」耗时 **6 分钟**，后续消息被回 `This conversation is already processing another request` | `channels.session.context` 给企微 IM 默认开了 `thinking_enabled` / `is_plan_mode` / `subagent_enabled`，一次问答触发 3 次模型往返（89s + 136s + 111s） | 三项关闭，改轻量上下文；P0 任务派发走 API 自带 context，规划能力不受影响。配置备份 `config.yaml.bak-20261209-1200` | 轻量问答实测 **5.1 秒**；日志确认三项为 False |
 | 3 | 12:0x–12:20 | 阿茂报告「不能完全能工作——沙箱起不来」：netproxy `timed out after 15 seconds`、`http://192.168.5.1:8080` readiness 超时 | **表象是沙箱，根因在数据库**：`.deer-flow` 整体走 virtiofs，SQLite WAL 的 `-shm` 映射间歇性报 `sqlite3.OperationalError: disk I/O error`，被 skills 层升级成 `Cannot verify durable skill enrollment`，导致 agent 组装阶段即失败，沙箱自然无从创建 | 用一致性快照把 `deerflow.db`（202 MB / 58 表 / integrity ok）迁到 VM 本地 ext4 named volume `aiteam-gateway-data`，在 `docker-compose.dood.yaml` 中覆盖挂载 `data/`；上游代码零改动 | 迁移后 `disk I/O error` **0** 次、enrollment 失败 **0** 次、15s 超时 **0** 次；真实 bash 任务返回 `alive` + 7 个 docs 文件 + `init`；沙箱与 netproxy 容器均 Up；5 份合同复验 **15/15 PASS**、测试 4/4 通过、企微 WS 重新认证、绑定保留 |
 
+| 4 | 12-11 22:44 | 企微发「你现在状态怎么样」「hi」均无回复；`/api/channels/` 却显示 `running: true`，网关日志近 30 分钟空白 | **WebSocket 假连接**：12-09 16:37 心跳失联后，SDK 默认 `max_reconnect_attempts=10`（约 5 分钟退避）耗尽，16:41 打 `Max reconnect attempts reached (10), giving up` 后**永久不再重连**，而通道服务仍报 running | `wecom.py` 构造 SDK 时传 `max_reconnect_attempts=-1`（无限重连，退避封顶 30 s、连接成功即归零）；用 `POST /api/channels/wecom/restart` 立即恢复 | 容器内实证 default `10` → patched `-1`；WS 重新 `Authentication successful`；绑定保留 1 条 `connected`；新增 `scripts/wecom_watchdog.py` 自检 `healthy: true` |
+| 5 | 12-11 22:52 | 企微恢复后发现阿茂仍"干不了活"：`Sandbox ... failed to become ready within timeout at http://192.168.5.1:8080`，netproxy 持续 `502 Bad Gateway` | 13.1 GB 沙箱镜像 + ~13 个 virtiofs bind mounts 冷启动需数分钟，而上游硬编码 `SANDBOX_LOCAL_PROVIDER_READY_TIMEOUT = 60`；容器刚起来就被销毁，形成"永远起不来"的循环（**不是** 12-09 的数据库根因，db integrity ok、无 I/O 错误） | 本地补丁把 deadline 放宽到 240 s（经 dood overlay 挂载）；`config.yaml` 启用 `sandbox.prewarm: true` 让启动与首次模型调用重叠 | 真实 bash 冷启动任务返回 `alive` + 7 个 docs + `init`（耗时 338 s）；容器内 8080 监听、`SELF_HTTP=200`；5 份合同复验 VERIFIED、测试 4/4、企微 WS 认证正常 |
+
+**12-11 补记的治理含义**：这次是"健康状态假阳性"第二次以不同形态出现（12-09 是 SQLite 报错但 health ready，12-11 是通道 running 但 WS 已死）。因此新增了不依赖框架自报的
+`scripts/wecom_watchdog.py`——它看真实日志标志（give-up marker、6 小时内的 WS 保活事件）而不是 `/api/channels/` 的 running 字段，异常时自动调 restart 并复核认证。
+LaunchAgent plist 已写好并通过 `plutil -lint`，但沙箱化会话里 `launchctl bootstrap` 返回 `Input/output error`，需董事长在正常终端执行一行启用（见 runbook §8）。
+
 **这次故障对治理机制的实证价值**：阿茂的自报「沙箱起不来、请宿主重启容器」
 在**现象层正确、根因层错误**。董事长侧没有照做（重启容器只会暂时掩盖），而是
 抓完整堆栈定位到 SQLite 层，再一次性根治。这与 V4「独立验收器不采信执行方自述」
@@ -114,11 +121,14 @@ V4 方案在本机跑通闭环：DeepSeek + 企业微信 + DeerFlow 单指挥台
 
 | 文件 | 改动 |
 |---|---|
-| `deer-flow/docker/docker-compose.dood.yaml` | 追加 `aiteam-gateway-data:/app/backend/.deer-flow/data` 覆盖挂载 + 顶层 `volumes:` 声明（另含企微确认语补丁的只读挂载） |
-| `deer-flow/backend/app/channels/wecom.py` | 绑定确认语改走 `reply_stream(finish=True)` |
-| `deer-flow/config.yaml` | 企微会话 `thinking/plan/subagent` 三项关闭 |
+| `deer-flow/docker/docker-compose.dood.yaml` | 追加 `aiteam-gateway-data:/app/backend/.deer-flow/data` 覆盖挂载 + 顶层 `volumes:` 声明；另含企微确认语补丁、`backend.py` 超时补丁的只读挂载 |
+| `deer-flow/backend/app/channels/wecom.py` | 绑定确认语改走 `reply_stream(finish=True)`；SDK 客户端加 `max_reconnect_attempts=-1` |
+| `deer-flow/backend/.../aio_sandbox/backend.py` | `SANDBOX_LOCAL_PROVIDER_READY_TIMEOUT` 60 → 240 |
+| `deer-flow/config.yaml` | 企微会话 `thinking/plan/subagent` 三项关闭；`sandbox.prewarm: true` |
 | `pilot/scripts/wecom_bind.py` | `new` / `status` / `wait` 三个子命令，免手工调 API 重发绑定码 |
-| `pilot/docs/p0-operations-runbook.md` | 新增 §6 数据库位置与备份、§7 沙箱不可用排查清单 |
+| `pilot/scripts/wecom_watchdog.py` | `check` / `check --heal` / `heal`，按真实日志标志判定通道活性并自动恢复 |
+| `~/Library/LaunchAgents/cn.aiteam.wecom-watchdog.plist` | 每 300 s 看门狗（待在正常终端 `launchctl bootstrap` 启用） |
+| `pilot/docs/p0-operations-runbook.md` | 新增 §6 数据库位置与备份、§7 沙箱不可用排查清单、§8 休眠后企微静默与冷启动 |
 
 运维红线已写入 runbook：`stop_all.sh` 用不带 `-v` 的 `down`，volume 会保留；
 **禁止** `docker compose down -v` 或 `docker volume rm aiteam-gateway-data`。

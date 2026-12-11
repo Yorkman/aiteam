@@ -107,6 +107,7 @@ V4 方案在本机跑通闭环：DeepSeek + 企业微信 + DeerFlow 单指挥台
 
 | 4 | 12-11 22:44 | 企微发「你现在状态怎么样」「hi」均无回复；`/api/channels/` 却显示 `running: true`，网关日志近 30 分钟空白 | **WebSocket 假连接**：12-09 16:37 心跳失联后，SDK 默认 `max_reconnect_attempts=10`（约 5 分钟退避）耗尽，16:41 打 `Max reconnect attempts reached (10), giving up` 后**永久不再重连**，而通道服务仍报 running | `wecom.py` 构造 SDK 时传 `max_reconnect_attempts=-1`（无限重连，退避封顶 30 s、连接成功即归零）；用 `POST /api/channels/wecom/restart` 立即恢复 | 容器内实证 default `10` → patched `-1`；WS 重新 `Authentication successful`；绑定保留 1 条 `connected`；新增 `scripts/wecom_watchdog.py` 自检 `healthy: true` |
 | 5 | 12-11 22:52 | 企微恢复后发现阿茂仍"干不了活"：`Sandbox ... failed to become ready within timeout at http://192.168.5.1:8080`，netproxy 持续 `502 Bad Gateway` | 13.1 GB 沙箱镜像 + ~13 个 virtiofs bind mounts 冷启动需数分钟，而上游硬编码 `SANDBOX_LOCAL_PROVIDER_READY_TIMEOUT = 60`；容器刚起来就被销毁，形成"永远起不来"的循环（**不是** 12-09 的数据库根因，db integrity ok、无 I/O 错误） | 本地补丁把 deadline 放宽到 240 s（经 dood overlay 挂载）；`config.yaml` 启用 `sandbox.prewarm: true` 让启动与首次模型调用重叠 | 真实 bash 冷启动任务返回 `alive` + 7 个 docs + `init`（耗时 338 s）；容器内 8080 监听、`SELF_HTTP=200`；5 份合同复验 VERIFIED、测试 4/4、企微 WS 认证正常 |
+| 6 | 12-11 23:29 | 冷启动首次工具调用报 `TimeoutExpired: docker start deer-flow-netproxy-... timed out after 15 seconds`，重试后才成功 | `local_backend.py::_start_network_proxy` 对 `docker network connect` / `docker start` / `docker exec` 硬编码 15 s，与 `docker create` 的 300 s 容差不匹配；VM 仍在解压 13 GB 镜像时控制命令被超时 kill，留下半创建 proxy 并多耗一次模型往返 | 三处分别放宽到 90 / 120 / 90 s（dood overlay 已有该文件只读挂载，无需重建镜像）；`docker restart deer-flow-gateway` 使模块重新加载 | 冷启动端到端 **94 s 一次成功**返回 `cold-ok / 7 / init`，无 TimeoutExpired、无重试；同 thread warm 探测 23 s；沙箱内 `curl example.com` 返回 `000`（allowlist 出网仍阻断）；网关重启后企微 WS 重新 `Authentication successful`、绑定保留 1 条；5 份合同 15/15 PASS、测试 4/4、Gate DENY/ALLOW、watchdog `healthy: true` 全复验通过 |
 
 **12-11 补记的治理含义**：这次是"健康状态假阳性"第二次以不同形态出现（12-09 是 SQLite 报错但 health ready，12-11 是通道 running 但 WS 已死）。因此新增了不依赖框架自报的
 `scripts/wecom_watchdog.py`——它看真实日志标志（give-up marker、6 小时内的 WS 保活事件）而不是 `/api/channels/` 的 running 字段，异常时自动调 restart 并复核认证。
@@ -124,6 +125,7 @@ LaunchAgent plist 已写好并通过 `plutil -lint`，但沙箱化会话里 `lau
 | `deer-flow/docker/docker-compose.dood.yaml` | 追加 `aiteam-gateway-data:/app/backend/.deer-flow/data` 覆盖挂载 + 顶层 `volumes:` 声明；另含企微确认语补丁、`backend.py` 超时补丁的只读挂载 |
 | `deer-flow/backend/app/channels/wecom.py` | 绑定确认语改走 `reply_stream(finish=True)`；SDK 客户端加 `max_reconnect_attempts=-1` |
 | `deer-flow/backend/.../aio_sandbox/backend.py` | `SANDBOX_LOCAL_PROVIDER_READY_TIMEOUT` 60 → 240 |
+| `deer-flow/backend/.../aio_sandbox/local_backend.py` | `_start_network_proxy` 中 `docker network connect` / `docker start` / `docker exec` 超时 15 → 90 / 120 / 90 s（另含 12-09 的 synthetic DNS 补丁） |
 | `deer-flow/config.yaml` | 企微会话 `thinking/plan/subagent` 三项关闭；`sandbox.prewarm: true` |
 | `pilot/scripts/wecom_bind.py` | `new` / `status` / `wait` 三个子命令，免手工调 API 重发绑定码 |
 | `pilot/scripts/wecom_watchdog.py` | `check` / `check --heal` / `heal`，按真实日志标志判定通道活性并自动恢复 |

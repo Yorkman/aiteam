@@ -228,6 +228,32 @@ A healthy reply contains `alive` and the docs filenames; the gateway log shows
 `disk I/O error`. A cold probe after a VM/idle period takes several minutes —
 see §8 — while later probes in the same thread reuse the warm-pool container.
 
+### 7.1 Netproxy control-command timeouts (patched 2026-12-11)
+
+Even after the 240 s readiness fix, a cold acquisition could still fail on the
+*first* tool call with
+`Unexpected error initializing sandbox: TimeoutExpired: Command ['docker',
+'start', 'deer-flow-netproxy-...'] timed out after 15 seconds`. The agent then
+retried and succeeded, but one model round-trip was wasted. Root cause: upstream
+`local_backend.py` hardcodes `timeout=15` for `docker network connect`,
+`docker start` and `docker exec` in `_start_network_proxy`, while the Colima VM
+is still unpacking the 13 GB image with ~13 bind mounts.
+
+Local patch (mounted read-only via the dood overlay, so no image rebuild):
+`network connect` 15 → 90 s, `docker start` 15 → 120 s, `docker exec` 15 → 90 s,
+matching the 300 s tolerance already used for `docker create`. The patched file
+is `deer-flow/backend/packages/harness/deerflow/community/aio_sandbox/local_backend.py`.
+Because the module is imported at gateway start, apply changes with
+`docker restart deer-flow-gateway` (a channel restart alone does NOT reload it),
+then poll `/health/ready` — about 100 s — and confirm the WeCom WS logs
+`Authentication successful` again.
+
+Post-patch cold probe: **94 s**, one shot, tool returned
+`cold-ok / 7 / init` with no timeout or retry; a warm same-thread probe took
+23 s and `curl https://example.com` inside the sandbox returned `000`
+(allowlist egress still blocked). Gateway restart preserved the 1 bound WeCom
+connection and re-authenticated the WS.
+
 ## 8. WeCom goes silent after the Mac sleeps (2026-12-11)
 
 **Symptom.** Messages sent in WeCom get no reply, yet
@@ -289,8 +315,10 @@ just as it came up and every acquisition looped forever
 (`failed to become ready within timeout at http://192.168.5.1:8080` with
 `502 Bad Gateway` from netproxy). The patched `backend.py` widens the deadline
 to 240 s (mounted via the dood overlay) and `config.yaml` now sets
-`sandbox.prewarm: true` to overlap startup with the first model call. A measured
-cold start plus first bash command took ~338 s; subsequent commands in the
-*same* WeCom thread reuse the warm-pool container and are fast. WeCom stream
+`sandbox.prewarm: true` to overlap startup with the first model call. The first
+measured cold start plus bash command took ~338 s; after the §7.1 netproxy
+timeout patch and with the image cached, a full cold acquisition took **94 s**.
+Subsequent commands in the *same* WeCom thread reuse the warm-pool container
+and are fast (~23 s including the model round-trip). WeCom stream
 messages expire after 10 minutes (`846608`), so keep long tasks on the
 task-dispatch + Acceptance Runner path.

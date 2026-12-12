@@ -5,15 +5,28 @@ P0 交付的是"可验证的单任务闭环"；P1 交付的是**把它串成常�
 
 ## 1. 一句话目标入口
 
+**任何目录下直接执行**（`~/.local/bin` 已在 `~/.zshrc` 的 PATH 中）：
+
+```bash
+aiteam-task "分析 reminders.py 的重试行为并给出证据"
+aiteam-task --list                       # 查看队列
+aiteam-task "..." --review               # 可选：这次合同先进 inbox 待确认
+aiteam-task approve T-2026-1212-0001      # 确认后再入队
+```
+
+`~/.local/bin/aiteam-task` 是极薄包装，内部用**绝对路径**调
+`pilot/.venv/bin/python` 与 `pilot/scripts/new_task.py`，因此不需要 `cd` 到仓库。
+等价的原始形式（仅在仓库根目录内有效）：
+
 ```bash
 cd /Users/yangpeng/WorkBuddy/aiteam-runtime/pilot
 .venv/bin/python scripts/new_task.py "分析 reminders.py 的重试行为并给出证据"
-
-# 需要人工评审这次合同（可选，默认自动入队）
-.venv/bin/python scripts/new_task.py "..." --review
-.venv/bin/python scripts/new_task.py approve T-2026-1212-0001
-.venv/bin/python scripts/new_task.py --list
 ```
+
+> 常见错误：在 `~` 下执行 `.venv/bin/python scripts/new_task.py` 会得到
+> `zsh: no such file or directory: .venv/bin/python` —— 这是相对路径失效，
+> 不是环境坏了。用 `aiteam-task` 即可。引号里要换成**真实目标**，不要照抄
+> "您的一句话目标" 这类占位文字。
 
 `goal_text` 原样保存，不被改写。`new_task.py` 调 `contract_generator.py`
 生成 `.aiteam/tasks/<task_id>/contract.yaml` 并入队 `.aiteam/p1/queue/`。
@@ -71,6 +84,9 @@ launchctl print gui/$(id -u)/cn.aiteam.p1-dispatcher   # 验证注册
 launchctl kickstart gui/$(id -u)/cn.aiteam.p1-dispatcher # 可选立即跑一次
 ```
 
+董事长已于 2026-12-12 在正常终端执行该命令；`launchctl print` 复核：
+`state = running`、`run interval = 60 seconds`、`last exit code = 0`、
+`program = .../pilot/.venv/bin/python`，即已由 launchd 接管并实际调度。
 `plutil -lint` 通过；`StartInterval=60`、`RunAtLoad=true`、标准输出落
 `/tmp/aiteam-p1-dispatcher-launchd.log`。卸载：
 `launchctl bootout gui/$(id -u)/cn.aiteam.p1-dispatcher` 再删 plist。

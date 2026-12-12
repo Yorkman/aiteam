@@ -1,0 +1,83 @@
+# P2 虚拟团队 + 企微派单桥接运行手册
+
+P1 交付了「董事长说一句话 → 常驻调度 → 独立验收」；P2 交付了**一支有分工、
+产出可追溯的 AI 团队**，以及**企微显式派单入口**。CMMI 视角：L2 项目级可重复
+→ L3 组织级标准流程的「角色与职责」补齐。
+
+## 1. 设计边界（8 GiB Intel Mac 的硬约束）
+
+| 约束 | 选择 |
+|---|---|
+| 不能并发多容器 | 角色**串行、共用同一 DeerFlow thread**（`task-<task_id>`），沙箱复用，零新增容器 |
+| 不能改 DeerFlow 平台配置 | 不改 `config.yaml`、不改通道、不重建镜像；角色链在董事长侧 Python 层编排 |
+| 验收器必须独立 | reviewer 是 `acceptance_runner.py` **程序**，不是 LLM、不在执行链上 |
+| 任何新组件失败不能拖垮生产线 | `fallback_to_p1: true`，失败记 `role_degraded` 后回退到已验证的 P1 单 Agent 路径 |
+| 不扩权 | Gate、`deny.yaml`、`AMAO.md`、`AGENTS.md` 全部未改；桥接只读、永不向企微发消息 |
+
+## 2. 四个角色
+
+| # | 角色 | 类型 | 产出 | 是否独立 |
+|---|---|---|---|---|
+| 1 | 规划师 | LLM（`deepseek-flash`） | `.aiteam/runtime/<task>/roles/planner.md` | 否 |
+| 2 | 阿茂（开发/执行） | LLM（`deepseek-v4-pro`，沿用 `dispatch_task.py`） | 合同交付物 + `roles/agent_report.md` | 否 |
+| 3 | 独立验收官 | 程序 `acceptance_runner.py` | `verification.json`（唯一判据） | **是** |
+| 4 | 值班汇报 | 程序 `morning_report.py` | `reports/<today>.md` | **是** |
+
+规划师与开发者共用 thread，规划内容随对话记忆进入开发者上下文，同时以
+`--note` 注入提示词（截断 1500 字）。**规划师被要求不使用任何工具、不改任何文件**，
+避免与交付物冲突。每角色写一条带时间戳、模型、耗时、产物 sha256 的记录到
+`roles/chain.json`；查看：
+
+```bash
+.venv/bin/python scripts/role_chain.py --summary T-2026-1212-0004
+```
+
+`chain.json` 的 `role_count` 与 `independent_roles` 是「单任务出现 ≥2 个角色产出物
+且可追溯」这条 P2 验收判据的直接证据。
+
+## 3. 企微派单桥接（`wecom_bridge.py`）
+
+DeerFlow 把企微会话落在网关 SQLite 的 msgpack checkpoint 里（日志只有
+`text_len`，没有正文）。桥接以**只读**方式 `docker exec` 读出
+`channel_conversations` 中 wecom 会话的最新 checkpoint，解析 HumanMessage 文本；
+**只有显式触发词**的消息才转成合同：
+
+```
+派单：分析 XXX 并给出证据
+派单: 写一份 XXX 说明
+#任务 审计 XXX
+```
+
+- 普通聊天完全不受影响，仍由企微通道交给阿茂短问答。
+- 首次轮询只做**基线化**，不回放历史消息；游标在 `.aiteam/p2/bridge_cursor.json`。
+- 由 P1 已启用的 60 s LaunchAgent 顺带轮询（`bridge_poll()`），**无需新 LaunchAgent**。
+- 永不向企微发消息（Gate 默认 deny），桥接事件写 `.aiteam/p2/bridge_events.jsonl`。
+
+诊断与自测：
+
+```bash
+.venv/bin/python scripts/wecom_bridge.py --dry                    # 只读列出解析到的入站文本
+.venv/bin/python scripts/wecom_bridge.py --selftest "派单：..."      # 直接验证入队侧
+```
+
+## 4. 配置与开关
+
+`.aiteam/p2/config.yaml` 是唯一开关（版本化、董事长侧）：`roles.enabled`、
+`roles.fallback_to_p1`、`roles.planner_model/developer_model`、`bridge.enabled`、
+`bridge.trigger_prefixes`。关闭 `roles.enabled` 即完整回退到 P1；关闭
+`bridge.enabled` 即停用企微派单，不影响命令行入口 `aiteam-task`。
+
+## 5. 治理红线复核
+
+- 合同仍是唯一验收标准；执行方不得改 acceptance 段。
+- 判据只认 `verification.json`，不采信任何角色自述；「健康状态假阳性」的前三次
+  变体教训在这里继续适用。
+- 新增脚本无 `git push`、无对外发送、无凭据读取；`send_external_message`、
+  `deploy_production`、`rotate_credentials` 仍被 Gate DENY。
+
+## 6. 已知限制
+
+- 角色是**串行虚拟团队**，不是并行多 Agent；并行需要换机/上云（P2 硬件路线）。
+- 桥接依赖网关 checkpoint 结构（msgpack ExtType code=5）；DeerFlow 升级若改结构，
+  `--dry` 会立刻暴露，桥接失败只写 `bridge_error`，不影响派发主线。
+- 企微流式消息 10 分钟上限仍在；长任务继续走「派单 → 调度 → 验收器」。

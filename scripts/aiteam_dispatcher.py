@@ -73,6 +73,53 @@ def verification(task_id: str) -> dict:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+def p2_config() -> dict:
+    import yaml
+    p = REPO / ".aiteam" / "p2" / "config.yaml"
+    return yaml.safe_load(p.read_text(encoding="utf-8")) if p.is_file() else {}
+
+
+def role_plan(task_id: str, item: dict) -> str:
+    """P2 planner role. Any failure degrades to the proven P1 single-agent path."""
+    try:
+        cfg = p2_config().get("roles", {})
+        if not cfg.get("enabled", False):
+            return ""
+        sys.path.insert(0, str(REPO / "scripts"))
+        from role_chain import plan
+        return plan(task_id, item.get("goal", ""), item.get("blueprint", ""))
+    except Exception as exc:
+        if p2_config().get("roles", {}).get("fallback_to_p1", True):
+            emit("role_degraded", task_id=task_id, role="planner", detail=str(exc)[:300])
+            log(f"ROLE_DEGRADED {task_id} planner -> P1 path: {str(exc)[:200]}")
+            return ""
+        raise
+
+
+def role_finalize(task_id: str, summary: dict) -> None:
+    try:
+        if not p2_config().get("roles", {}).get("enabled", False):
+            return
+        sys.path.insert(0, str(REPO / "scripts"))
+        from role_chain import finalize
+        finalize(task_id, summary)
+        emit("role_chain_complete", task_id=task_id)
+    except Exception as exc:
+        emit("role_degraded", task_id=task_id, role="finalize", detail=str(exc)[:300])
+        log(f"ROLE_DEGRADED {task_id} finalize: {str(exc)[:200]}")
+
+
+def bridge_poll() -> None:
+    try:
+        if not p2_config().get("bridge", {}).get("poll_from_dispatcher", False):
+            return
+        sys.path.insert(0, str(REPO / "scripts"))
+        from wecom_bridge import poll
+        poll()
+    except Exception as exc:
+        log(f"BRIDGE_POLL_ERROR {str(exc)[:200]}")
+
+
 def process(item_path_in: Path) -> int:
     item = json.loads(item_path_in.read_text(encoding="utf-8"))
     task_id = item["task_id"]
@@ -87,8 +134,12 @@ def process(item_path_in: Path) -> int:
     emit("dispatched", task_id=task_id, attempt=attempts + 1, blueprint=item.get("blueprint"))
 
     cmd = [str(PY), "scripts/dispatch_task.py", "--task", task_id, "--model", "deepseek-v4-pro"]
-    if item.get("note"):
-        cmd += ["--note", item["note"]]
+    note = item.get("note", "")
+    plan_text = role_plan(task_id, item)
+    if plan_text:
+        note = (note + "\n\n## 规划师（P2 角色）任务分解\n" + plan_text).strip()
+    if note:
+        cmd += ["--note", note[:4000]]
     rc, out = run(cmd, DISPATCH_TIMEOUT)
     emit("agent_returned", task_id=task_id, exit_code=rc, output_tail=out[-600:])
     if rc != 0:
@@ -110,6 +161,7 @@ def process(item_path_in: Path) -> int:
         path("done", task_id).write_text(json.dumps(item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         running.unlink(missing_ok=True)
         emit("verified", task_id=task_id, summary=summary)
+        role_finalize(task_id, summary)
         log(f"DONE {task_id} VERIFIED")
         write_state(last_task=task_id, last_result="VERIFIED", healthy=True)
         return 0
@@ -171,6 +223,7 @@ def main() -> int:
         log("SKIP another dispatcher holds the lock")
         return 0
     try:
+        bridge_poll()   # P2: WeCom explicit-trigger -> queue (read-only, no new LaunchAgent)
         p = pending()
         rc = 0 if p is None else process(p)
         if p is None:

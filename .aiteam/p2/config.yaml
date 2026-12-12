@@ -1,0 +1,34 @@
+# P2 virtual team + chairman-side WeCom bridge (chairman-side config, versioned).
+# Hardware: 8 GiB Intel Mac -> roles run SERIALLY on the SAME DeerFlow thread.
+# No parallel containers, no config.yaml changes, no new permissions.
+roles:
+  enabled: true
+  mode: serial_same_thread
+  fallback_to_p1: true          # any role failure degrades to the proven P1 path
+  planner_model: deepseek-flash
+  developer_model: deepseek-v4-pro
+  chain:
+    - id: planner
+      name: 规划师
+      kind: llm
+    - id: developer
+      name: 阿茂（开发/执行）
+      kind: llm
+    - id: reviewer
+      name: 独立验收官
+      kind: independent_program   # acceptance_runner.py, NEVER an LLM / never in exec chain
+    - id: reporter
+      name: 值班汇报
+      kind: program               # morning_report.py
+
+bridge:
+  enabled: true
+  trigger_prefixes:
+    - "派单："
+    - "派单:"
+    - "#任务"
+  # Polls the gateway's read-only SQLite checkpoints for the WeCom conversation
+  # thread. Only messages with an explicit trigger prefix are turned into tasks;
+  # normal chat still goes to Amao unchanged. Never sends anything to WeCom.
+  poll_from_dispatcher: true
+  docker_container: deer-flow-gateway

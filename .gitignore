@@ -26,3 +26,7 @@ __pycache__/
 .aiteam/p1/dispatcher.log
 .aiteam/p1/dispatcher.lock
 !.aiteam/p1/*/.gitkeep
+
+# P2 runtime state (generated, not source of truth)
+.aiteam/p2/bridge_cursor.json
+.aiteam/p2/bridge_events.jsonl

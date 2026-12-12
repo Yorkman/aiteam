@@ -130,3 +130,26 @@ launchctl kickstart gui/$(id -u)/cn.aiteam.p1-dispatcher # 可选立即跑一次
 
 首次派发曾因 nginx 600 s 超时失败并被误升级（见 §7），修复后重新入队一次成功；
 这正是「失败自动重试/自愈、不把连接状态当结论」的首次真实演练。
+
+## 9. 首次「完全无人值守」复验（2026-12-12 20:10–20:21）
+
+起因：董事长在 `~` 目录下照抄了 `.venv/bin/python scripts/new_task.py "您的一句话目标"`，
+得到 `zsh: no such file or directory: .venv/bin/python`。根因是相对路径只在仓库根目录有效；
+已新增 `~/.local/bin/aiteam-task` 包装命令（绝对路径调用），`~/.zshrc` 已含 `~/.local/bin`，
+任意目录可用。引号内需换成真实目标，不要照抄占位文字。
+
+用新命令从 `~` 发一句话后，**全程未再人工调 `--once`**，由 LaunchAgent 自动完成：
+
+| 时刻 | 证据 |
+|---|---|
+| 20:10:52 | `queued` `T-2026-1212-0002`（蓝图 `analysis`，3 项检查，scope `docs/**`） |
+| 20:11:49 | `dispatched`（launchd 60 s 周期自动触发，`flock` 单实例） |
+| 20:21:43 | `agent_returned` rc=0，`deepseek-v4-pro`，15 条消息、591.0 s |
+| 20:21:44 | `acceptance` → **3 PASS / 0 FAIL / 0 UNVERIFIED / deliverable=true**，`verified` |
+| 产物 | `docs/p1-0002-analysis.md`（7212 B） |
+| 终态 | `state.json` `last_result: VERIFIED`、`healthy: true`、`failed: 0` |
+
+这是 P1「董事长只说一句话 → 组织自己跑完」第一次在无人干预下成立；约 10 分钟
+主要耗在阿茂做命令级证据采集（沙箱内多次自检），与 8 GB VM 冷启动叠加，属已知硬件
+约束范围内。`launchctl print` 显示 `last exit code = 0`、`run interval = 60 seconds`，
+`state = not running` 是短任务跑完的正常态，不是故障。

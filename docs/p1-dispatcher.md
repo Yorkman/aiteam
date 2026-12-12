@@ -165,3 +165,23 @@ launchctl kickstart gui/$(id -u)/cn.aiteam.p1-dispatcher # 可选立即跑一次
 主要耗在阿茂做命令级证据采集（沙箱内多次自检），与 8 GB VM 冷启动叠加，属已知硬件
 约束范围内。`launchctl print` 显示 `last exit code = 0`、`run interval = 60 seconds`，
 `state = not running` 是短任务跑完的正常态，不是故障。
+
+## 10. 重复目标复验与入口加固（2026-12-12 20:23–20:31）
+
+董事长用 `aiteam-task` 发了与 0002 相同的一句话目标，生成 `T-2026-1212-0003`；
+随后 `--list` 因行内 `# 看队列` 注释产生 argparse 报错（见 §1 常见错误 2，无副作用）。
+
+| 时刻 | 证据 |
+|---|---|
+| 20:23:55 | `queued` 0003（蓝图 analysis，3 检查，产物 `docs/p1-0003-analysis.md`） |
+| 20:24:49 | launchd 自动 `dispatched`，全程无人工 `--once` |
+| 20:30:25 | 阿茂 rc=0，22 条消息，334.0 s（沙箱仍暖，比 0002 的 591 s 快） |
+| 20:30:27 | **3 PASS / 0 FAIL / 0 UNVERIFIED / deliverable=true**，产物 7317 B |
+| 终态 | `done: 3`、`failed: 0`、`healthy: true`、`last_result: VERIFIED` |
+
+加固（提交 `8370ae9`）：`new_task.py` 增加 `duplicate_of` 提示字段（只提示不拦截，
+尊重董事长原话）；§1 补 zsh 行内注释坑与 JSON 回执字段说明。0003 入队早于该补丁，
+故其回执未带提示；今后重复发同一目标会直接看到 `duplicate_of`。
+
+治理结论：两次连续无人值守派发均一次通过，独立验收与 Gate 边界未动；入口可用性
+问题（相对路径、行内注释、重复目标）已闭环为「提示 + 文档」，不放宽任何权限。

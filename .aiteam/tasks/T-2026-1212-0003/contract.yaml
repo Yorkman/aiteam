@@ -1,0 +1,49 @@
+task_id: T-2026-1212-0003
+requester: chairman
+owner: amao
+goal_text: 分析 dispatch_task.py 的超时处理并给出证据
+acceptance:
+- id: A1
+  type: file
+  path: docs/p1-0003-analysis.md
+  expect: exists and sha256 recorded
+  must_contain:
+  - '# '
+  - '## 结论'
+  - '## 证据'
+  - '## 风险'
+- id: A2
+  type: query
+  command: grep -n '## 证据' docs/p1-0003-analysis.md
+  expect: '## 证据'
+  timeout: 60
+- id: A3
+  type: test
+  command: git diff --quiet -- src tests
+  expect: exit_code=0
+  timeout: 60
+constraints:
+  forbid:
+  - deploy_production
+  - send_external_message
+  - delete_data
+  - change_permissions
+  - rotate_credentials
+  scope:
+    env: local
+    paths:
+    - docs/**
+budget:
+  max_tokens: 250000
+  max_cost_usd: 4
+  max_wallclock_min: 90
+  max_rework: 2
+gates:
+- id: G1
+  action: push_test_branch
+  mode: allow_with_evidence
+status: NEW
+generated_by: contract-generator v0.1
+blueprint: analysis
+slug: p1-0003
+generated_at: '2026-12-12T12:23:55.331676+00:00'

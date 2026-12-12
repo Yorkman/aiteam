@@ -23,10 +23,22 @@ cd /Users/yangpeng/WorkBuddy/aiteam-runtime/pilot
 .venv/bin/python scripts/new_task.py "分析 reminders.py 的重试行为并给出证据"
 ```
 
-> 常见错误：在 `~` 下执行 `.venv/bin/python scripts/new_task.py` 会得到
+> 常见错误 1：在 `~` 下执行 `.venv/bin/python scripts/new_task.py` 会得到
 > `zsh: no such file or directory: .venv/bin/python` —— 这是相对路径失效，
 > 不是环境坏了。用 `aiteam-task` 即可。引号里要换成**真实目标**，不要照抄
 > "您的一句话目标" 这类占位文字。
+>
+> 常见错误 2：**不要在命令后加 `# 中文说明`**。zsh 交互 shell 默认关闭
+> `interactive_comments`，行内的 `#` 不是注释，会连同后面的词一起当参数传给
+> `new_task.py`（`#` 被当成可选 `goal`，`看队列` 变成多余参数），于是出现
+> `usage: new_task.py ...` + `error: unrecognized arguments: 看队列`。
+> argparse 在执行前就拒绝了，**没有任何副作用**：没有生成合同、没有入队。
+> 单独执行 `aiteam-task --list` 即可；确需注释就 `setopt interactive_comments`。
+
+成功时的 JSON 是**回执不是报错**：`task_id` / `state: queue` / `blueprint` /
+`checks`（本次自动生成的三项验收）/ `next: dispatcher will pick it up within 60s`。
+若同一句目标此前发过，会多出 `duplicate_of` 字段作提示（默认仍按董事长原话派发，
+不擅自拦截）。看队列用 `aiteam-task --list`。
 
 `goal_text` 原样保存，不被改写。`new_task.py` 调 `contract_generator.py`
 生成 `.aiteam/tasks/<task_id>/contract.yaml` 并入队 `.aiteam/p1/queue/`。

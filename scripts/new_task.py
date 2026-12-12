@@ -41,7 +41,22 @@ def item_path(state: str, task_id: str) -> Path:
     return P1 / state / f"{task_id}.json"
 
 
+def duplicate_of(goal: str) -> list[str]:
+    """Warn (do not block): the chairman may deliberately re-run a goal."""
+    found = []
+    for state in ("inbox", "queue", "running", "done", "failed"):
+        for p in (P1 / state).glob("*.json"):
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if d.get("goal") == goal:
+                found.append(f"{d.get('task_id')}({state})")
+    return found
+
+
 def enqueue(goal: str, blueprint: str | None, review: bool) -> int:
+    dup = duplicate_of(goal)
     contract = build(goal, blueprint)
     task_id = contract["task_id"]
     contract_path = REPO / ".aiteam" / "tasks" / task_id / "contract.yaml"
@@ -62,7 +77,7 @@ def enqueue(goal: str, blueprint: str | None, review: bool) -> int:
     dest = item_path(state, task_id)
     dest.write_text(json.dumps(item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     emit_event("queued" if not review else "awaiting_review", task_id=task_id, blueprint=contract["blueprint"], state=state, goal=goal)
-    print(json.dumps({
+    out = {
         "task_id": task_id,
         "state": state,
         "blueprint": contract["blueprint"],
@@ -70,7 +85,11 @@ def enqueue(goal: str, blueprint: str | None, review: bool) -> int:
         "contract": str(contract_path.relative_to(REPO)),
         "checks": [c["id"] + ":" + c["type"] for c in contract["acceptance"]],
         "next": "approve it" if review else "dispatcher will pick it up within 60s",
-    }, ensure_ascii=False, indent=2))
+    }
+    if dup:
+        out["duplicate_of"] = dup
+        out["hint"] = "同一目标已存在；仍按董事长原话派发，如需取消请人工删除 queue/ 中该任务文件"
+    print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
 

@@ -13,3 +13,16 @@ __pycache__/
 !.aiteam/tasks/*/artifacts/.gitkeep
 .env
 .DS_Store
+
+# P1 runtime state (generated, not source of truth)
+.aiteam/p1/queue/*
+.aiteam/p1/running/*
+.aiteam/p1/done/*
+.aiteam/p1/failed/*
+.aiteam/p1/inbox/*
+.aiteam/p1/reports/*.md
+.aiteam/p1/events.jsonl
+.aiteam/p1/state.json
+.aiteam/p1/dispatcher.log
+.aiteam/p1/dispatcher.lock
+!.aiteam/p1/*/.gitkeep

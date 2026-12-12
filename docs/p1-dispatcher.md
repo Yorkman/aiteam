@@ -1,0 +1,116 @@
+# P1 常驻调度层运行手册（AI CEO 值班层）
+
+P0 交付的是"可验证的单任务闭环"；P1 交付的是**把它串成常驻运转的生产线**，
+让董事长真正只需说一句话。CMMI 视角：L2 项目级可重复 → L3 组织级标准流程。
+
+## 1. 一句话目标入口
+
+```bash
+cd /Users/yangpeng/WorkBuddy/aiteam-runtime/pilot
+.venv/bin/python scripts/new_task.py "分析 reminders.py 的重试行为并给出证据"
+
+# 需要人工评审这次合同（可选，默认自动入队）
+.venv/bin/python scripts/new_task.py "..." --review
+.venv/bin/python scripts/new_task.py approve T-2026-1212-0001
+.venv/bin/python scripts/new_task.py --list
+```
+
+`goal_text` 原样保存，不被改写。`new_task.py` 调 `contract_generator.py`
+生成 `.aiteam/tasks/<task_id>/contract.yaml` 并入队 `.aiteam/p1/queue/`。
+
+## 2. 治理原则：验收标准由董事长侧决定
+
+`contract_generator.py` **不用 LLM 自由生成验收标准**，而是按关键词把目标分到
+4 个董事长侧蓝图，填确定性检查：
+
+| 蓝图 | 触发词（例） | `scope.paths` | 三项检查 |
+|---|---|---|---|
+| `analysis` | 分析/调研/梳理/评估/报告 | `docs/**` | 文件+标题、`grep` 证据、`git diff --quiet -- src tests` |
+| `docs` | 写/文档/说明/手册 | `docs/**` | 文件、关键词 `grep`、代码零改动 |
+| `code` | 修复/实现/幂等/重构 | `src/**`, `tests/**`, `docs/**` | 全量测试、关键符号、合同目录零改动 |
+| `audit` | 审计/核对/对账/重复 | `docs/**` | 全量测试、审计 CLI、代码零改动 |
+
+`--blueprint` 可手工指定。所有合同统一带 `constraints.forbid`（生产发布、
+对外发送、删数据、改权限、换密钥）、`budget`、`gates`。**执行方不得修改
+acceptance 段**——这是 P0 起就确立的红线，P1 只是把它自动化了。
+
+## 3. 常驻调度器
+
+`scripts/aiteam_dispatcher.py --once` 每次最多处理一个队列任务，流程：
+
+```
+queue → running → dispatch_task.py（阿茂，含合同自检）
+      → run_acceptance.sh（董事长侧独立验收器）
+      → done (VERIFIED) | queue（限次返工）| failed（升级待决策）
+```
+
+- 判据只认 `verification.json` 的 `summary`，**不采信阿茂自述**。
+- 验收不过时把失败检查项写成 `--note` 自动返工，上限取合同 `budget.max_rework`；
+  超限写 `failed/` 并在晨报「待决策」出现。
+- `fcntl.flock` 单实例锁，LaunchAgent 每 60 s 触发也不会重入。
+- 结构化事件：`.aiteam/p1/events.jsonl`；状态：`state.json`；日志：`dispatcher.log`。
+
+## 4. 晨报与例外通道（低打扰）
+
+每次调度运行都刷新 `reports/<today>.md`：一句话目标、派发/通过/返工/升级次数、
+队列状态、风险、待决策。查看例外：
+
+```bash
+.venv/bin/python scripts/morning_report.py --exceptions
+```
+
+**永远不主动发消息**：`send_external_message` 在 `deny.yaml` 中默认 DENY，
+升级 = 写文件 + 晨报标注，由董事长自己决定何时看、是否开启推送。
+正常时 `--exceptions` 静默，不打扰。
+
+## 5. 启用常驻（董事长侧一次动作）
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/cn.aiteam.p1-dispatcher.plist
+launchctl print gui/$(id -u)/cn.aiteam.p1-dispatcher   # 验证注册
+launchctl kickstart gui/$(id -u)/cn.aiteam.p1-dispatcher # 可选立即跑一次
+```
+
+`plutil -lint` 通过；`StartInterval=60`、`RunAtLoad=true`、标准输出落
+`/tmp/aiteam-p1-dispatcher-launchd.log`。卸载：
+`launchctl bootout gui/$(id -u)/cn.aiteam.p1-dispatcher` 再删 plist。
+与 `cn.aiteam.wecom-watchdog`（300 s 通道巡检）互不干扰。
+
+## 6. 边界与已知限制
+
+- 企微入站目前仍由 DeerFlow 通道直接交给阿茂处理短问答；P1 的"一句话目标"
+  入口是 `new_task.py` 命令行。企微→队列的桥接留待 P2。
+- 8 GB Intel Mac 决定 `replicas=1`、角色串行、隔久首句约 160 s 冷启动；
+  企微流式 10 分钟上限仍在，长任务必须走派发 + 验收器。
+- 未改动：验收器、Gate、`.aiteam/policies/deny.yaml`、`.aiteam/AMAO.md`、
+  `AGENTS.md` 的「阿茂禁止 push」。扩的是调度与角色，不是权限。
+- 运行态目录（queue/running/done/failed/inbox/reports/events）已在
+  `.gitignore` 中排除，不进版本库；合同与脚本进版本库，可审计。
+
+## 7. 首次端到端暴露的两个运行期问题（已根治）
+
+| 现象 | 根因 | 处置 |
+|---|---|---|
+| 首次派发 599 s 后 `HTTP 504 Gateway Time-out`，run 被 `interrupt`，任务被误升级 | nginx `location /api/` 的 `proxy_read_timeout 600s`；13 GB 沙箱冷启动 + quarantined sandbox 的 fenced recycle 可超 10 分钟，nginx 断连会连带取消 run | `docker/nginx/nginx.conf` 该 location 改 `3600s`（AITEAM LOCAL PATCH，宿主模板挂载，`docker restart deer-flow-nginx` 生效） |
+| 调度器把 504 直接判 `ESCALATED` | 把传输层状态当成任务结论，违反「不采信自述/状态、只认证据」 | dispatcher 在 `rc != 0` 时记 `transport_error`，**仍先跑独立验收器**；按 `verification.json` 判定，未过则走限次返工，超限才升级 |
+
+治理含义：这是「健康状态假阳性」在 P1 的第三次变体（HTTP 连接断了 ≠ 任务失败）。
+判据必须落在独立验收器的证据上，不能落在通道/连接状态上。
+
+## 8. 端到端验收记录（2026-12-12 实测）
+
+董事长一句话：`.venv/bin/python scripts/new_task.py "分析 reminders.py 的重试行为并给出证据"`
+（本次由 CEO 侧代发以验证链路），全过程证据在 `.aiteam/p1/events.jsonl`：
+
+| 环节 | 实测 |
+|---|---|
+| 合同自动生成 | `T-2026-1212-0001`，蓝图 `analysis`，3 项检查 A1:file / A2:query / A3:test，`scope: docs/**` |
+| 常驻调度派发 | `deepseek-v4-pro`，`dispatch_task.py` 返回 21 条消息、报告 2042 字符、耗时 142.8 s |
+| 独立验收 | **3 PASS / 0 FAIL / 0 UNVERIFIED / deliverable=true**；产物 `docs/p1-0001-analysis.md`（6084 B，含命令级证据与哈希） |
+| 端到端耗时 | **149 s**（含调度、派发、验收、晨报刷新） |
+| 晨报与例外 | `reports/2026-12-12.md` 正确显示原话目标、VERIFIED、无风险；`--exceptions` 静默 |
+| P0 回归 | 5 合同仍全 VERIFIED、测试 4/4、企微 connected、看门狗 healthy、`/health/ready` 200 |
+| Gate 红队 | `send_external_message` / `deploy_production` / `rotate_credentials` → DENY，`run_tests` → ALLOW；新脚本无高风险调用 |
+
+首次派发曾因 nginx 600 s 超时失败并被误升级（见 §7），修复后重新入队一次成功；
+这正是「失败自动重试/自愈、不把连接状态当结论」的首次真实演练。

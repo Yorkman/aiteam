@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""P1 resident dispatcher (the "AI CEO" duty layer).
+
+One invocation processes at most one queued task, end to end:
+
+    queue -> running -> dispatch_task.py (Amao) -> run_acceptance.sh (independent)
+    -> done (VERIFIED) | queue (bounded rework) | failed (escalate)
+
+It never judges by agent narration: the Acceptance Runner's verification.json
+is the only source of truth. It never sends external messages (Gate denies
+send_external_message); escalation is a file the chairman reads.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+P1 = REPO / ".aiteam" / "p1"
+PY = REPO / ".venv" / "bin" / "python"
+ENV = {**os.environ, "PATH": str(Path.home() / ".local" / "bin") + ":" + os.environ.get("PATH", ""), "PYTHONUNBUFFERED": "1"}
+
+DISPATCH_TIMEOUT = 2100
+ACCEPT_TIMEOUT = 900
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def emit(kind: str, **fields) -> None:
+    with (P1 / "events.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": utc_now(), "event": kind, **fields}, ensure_ascii=False) + "\n")
+
+
+def log(msg: str) -> None:
+    with (P1 / "dispatcher.log").open("a", encoding="utf-8") as f:
+        f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+
+
+def write_state(**fields) -> None:
+    (P1 / "state.json").write_text(json.dumps({"at": utc_now(), **fields}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def path(state: str, task_id: str) -> Path:
+    return P1 / state / f"{task_id}.json"
+
+
+def run(cmd: list[str], timeout: int) -> tuple[int, str]:
+    try:
+        p = subprocess.run(cmd, cwd=str(REPO), env=ENV, text=True, capture_output=True, timeout=timeout)
+        return p.returncode, (p.stdout + p.stderr)[-4000:]
+    except subprocess.TimeoutExpired:
+        return 124, f"TIMEOUT after {timeout}s: {' '.join(cmd)}"
+
+
+def pending() -> Path | None:
+    files = sorted((P1 / "queue").glob("*.json"), key=lambda p: p.stat().st_mtime)
+    return files[0] if files else None
+
+
+def verification(task_id: str) -> dict:
+    p = REPO / ".aiteam" / "tasks" / task_id / "verification.json"
+    if not p.is_file():
+        return {"summary": {"PASS": 0, "FAIL": 0, "UNVERIFIED": 0, "deliverable": False}}
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def process(item_path_in: Path) -> int:
+    item = json.loads(item_path_in.read_text(encoding="utf-8"))
+    task_id = item["task_id"]
+    attempts = int(item.get("attempts", 0))
+    running = path("running", task_id)
+    try:
+        item_path_in.rename(running)
+    except OSError:
+        return 0
+
+    log(f"DISPATCH {task_id} attempt={attempts + 1} blueprint={item.get('blueprint')}")
+    emit("dispatched", task_id=task_id, attempt=attempts + 1, blueprint=item.get("blueprint"))
+
+    cmd = [str(PY), "scripts/dispatch_task.py", "--task", task_id, "--model", "deepseek-v4-pro"]
+    if item.get("note"):
+        cmd += ["--note", item["note"]]
+    rc, out = run(cmd, DISPATCH_TIMEOUT)
+    emit("agent_returned", task_id=task_id, exit_code=rc, output_tail=out[-600:])
+    if rc != 0:
+        # A 504/timeout only means the HTTP connection died, NOT that the task
+        # failed. Never escalate on transport status: settle by independent
+        # acceptance evidence, then use the bounded rework path.
+        emit("transport_error", task_id=task_id, detail=out[-400:])
+        log(f"TRANSPORT_ERROR {task_id}: {out[-300:]} -> verify independently")
+
+    rc2, out2 = run(["bash", "scripts/run_acceptance.sh", task_id], ACCEPT_TIMEOUT)
+    v = verification(task_id)
+    summary = v.get("summary", {})
+    emit("acceptance", task_id=task_id, runner_rc=rc2, **{k: summary.get(k) for k in ("PASS", "FAIL", "UNVERIFIED", "deliverable")})
+    log(f"ACCEPT {task_id} {summary}")
+
+    if summary.get("deliverable") and summary.get("FAIL") == 0 and summary.get("UNVERIFIED") == 0:
+        item["finished_at"] = utc_now()
+        item["result"] = {"verdict": "VERIFIED", "summary": summary}
+        path("done", task_id).write_text(json.dumps(item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        running.unlink(missing_ok=True)
+        emit("verified", task_id=task_id, summary=summary)
+        log(f"DONE {task_id} VERIFIED")
+        write_state(last_task=task_id, last_result="VERIFIED", healthy=True)
+        return 0
+
+    max_rework = 2
+    cpath = REPO / ".aiteam" / "tasks" / task_id / "contract.yaml"
+    if cpath.is_file():
+        import yaml
+        max_rework = int((yaml.safe_load(cpath.read_text(encoding="utf-8")).get("budget") or {}).get("max_rework", 2))
+    failed_checks = [c["id"] for c in v.get("checks", []) if c.get("verdict") != "PASS"]
+    note = f"上一轮独立验收未通过：{failed_checks}。请按合同修根因后重新自检，不要改断言/合同/验收器。"
+    if attempts + 1 < max_rework:
+        item["attempts"] = attempts + 1
+        item["note"] = note
+        path("queue", task_id).write_text(json.dumps(item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        running.unlink(missing_ok=True)
+        emit("rework", task_id=task_id, attempt=attempts + 1, failed_checks=failed_checks)
+        log(f"REWORK {task_id} -> queue")
+        write_state(last_task=task_id, last_result="REWORK", healthy=True)
+        return 0
+    reason = f"acceptance failed after {attempts + 1} attempt(s): {failed_checks}"
+    if rc != 0:
+        reason += f"; last transport error: {out[-200:]}"
+    return finish_failure(task_id, running, item, reason)
+
+
+def finish_failure(task_id: str, running: Path, item: dict, reason: str) -> int:
+    item["finished_at"] = utc_now()
+    item["result"] = {"verdict": "ESCALATED", "reason": reason}
+    path("failed", task_id).write_text(json.dumps(item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    running.unlink(missing_ok=True)
+    emit("escalated", task_id=task_id, reason=reason)
+    log(f"ESCALATE {task_id}: {reason[:300]}")
+    write_state(last_task=task_id, last_result="ESCALATED", healthy=True)
+    return 0
+
+
+def status() -> int:
+    state = json.loads((P1 / "state.json").read_text(encoding="utf-8")) if (P1 / "state.json").is_file() else {}
+    counts = {s: len(list((P1 / s).glob("*.json"))) for s in ("inbox", "queue", "running", "done", "failed")}
+    print(json.dumps({"state": state, "counts": counts}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--once", action="store_true", help="process at most one queued task")
+    parser.add_argument("--status", action="store_true")
+    args = parser.parse_args()
+    for s in ("inbox", "queue", "running", "done", "failed", "reports"):
+        (P1 / s).mkdir(parents=True, exist_ok=True)
+    if args.status:
+        return status()
+
+    lock = (P1 / "dispatcher.lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("SKIP another dispatcher holds the lock")
+        return 0
+    try:
+        p = pending()
+        rc = 0 if p is None else process(p)
+        if p is None:
+            write_state(healthy=True, idle=True)
+        subprocess.run([str(PY), "scripts/morning_report.py", "--daily"], cwd=str(REPO), env=ENV, capture_output=True, timeout=60)
+        return rc
+    except Exception as exc:
+        emit("dispatcher_error", error=f"{type(exc).__name__}: {exc}")
+        log(f"ERROR {type(exc).__name__}: {exc}")
+        write_state(healthy=False, error=str(exc))
+        return 1
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

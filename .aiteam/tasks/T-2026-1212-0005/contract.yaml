@@ -1,0 +1,45 @@
+task_id: T-2026-1212-0005
+requester: chairman
+owner: amao
+goal_text: 审计 gate.py 的拒绝逻辑并给出证据
+acceptance:
+- id: A1
+  type: test
+  command: bash scripts/run_tests.sh
+  expect: exit_code=0
+  timeout: 600
+- id: A2
+  type: query
+  command: ./scripts/check_reminder_duplicates.py --fixture demo
+  expect: customer_id
+  timeout: 60
+- id: A3
+  type: test
+  command: git diff --quiet -- src tests
+  expect: exit_code=0
+  timeout: 60
+constraints:
+  forbid:
+  - deploy_production
+  - send_external_message
+  - delete_data
+  - change_permissions
+  - rotate_credentials
+  scope:
+    env: local
+    paths:
+    - docs/**
+budget:
+  max_tokens: 250000
+  max_cost_usd: 4
+  max_wallclock_min: 90
+  max_rework: 2
+gates:
+- id: G1
+  action: push_test_branch
+  mode: allow_with_evidence
+status: NEW
+generated_by: contract-generator v0.1
+blueprint: audit
+slug: p1-0005
+generated_at: '2026-12-12T12:44:00.645503+00:00'

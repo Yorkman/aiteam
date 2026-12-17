@@ -148,3 +148,25 @@ CPU/内存争抢使 Redis 流生产者的心跳租约过期，网关主动取消
 不做的：不设并发多 Agent、不改平台 lease 参数、不主动向企微发消息
 （Gate 仍 DENY `send_external_message`）。若租约竞争持续复现，唯一根治是
 硬件升级（≥32 GB / 云 VM），届时用真实负载数据决策。
+
+## 10. 首次真实 IM 派单端到端收口（2026-12-17 23:13–23:39）
+
+| 时刻 | 证据 |
+|---|---|
+| 23:13 | 董事长企微发 `派单：写一份 AI 团队当前能力边界说明`（`text_len=20`） |
+| 23:15:04 | `bridge_queued` → `T-2026-1217-0001`（docs 蓝图）→ `queued` → launchd 自动 `dispatched` |
+| 23:20:48 | 一轮 rc=0 但 `report_chars=68`（6 条消息 / 344 s） |
+| 23:20:52 | 独立验收 1 PASS/2 FAIL → 自动 `rework` attempt 1 |
+| 23:22:54 | 二轮自动 `dispatched`；23:33 产出 `docs/p1-0001.md` |
+| 23:38:50 | 二轮 rc=0，31 条消息 / 956 s wall clock，`report_chars=2125` |
+| 23:38:57 | **3 PASS / 0 FAIL / 0 UNVERIFIED / deliverable=true** |
+| 23:38:59 | `verified` + `role_chain_complete`（`role_count=4`、`independent_roles=[reviewer,reporter]`） |
+| 终态 | `done:5 / failed:0?`（仍有 0004 待决策 1）、`healthy: true`、`last_result: VERIFIED` |
+
+产物 `docs/p1-0001.md`（6533 B，6 章节，sha256 `d9ed29eb…`），依据真实命令输出
+与文件（`git log`、`verification.json`、`deny.yaml`、`gate.py`、`AMAO.md`）写成，
+含团队角色边界、已验证能力、Gate 硬约束、未验证/BLOCKED 能力、结论表与证据索引。
+
+意义：**P2 企微桥接的最后一块拼图（真实入站触发 → 合同 → 自动派发 →
+独立验收 → 晨报）首次在无人干预下闭环**，且中途失败由调度器按证据自动返工，
+未惊动董事长。同晚暴露的租约竞争与 IM 重发已按 §8/§9 加固。

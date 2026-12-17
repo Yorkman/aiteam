@@ -1,0 +1,46 @@
+task_id: T-2026-1217-0001
+requester: chairman
+owner: amao
+goal_text: 写一份 AI 团队当前能力边界说明
+acceptance:
+- id: A1
+  type: file
+  path: docs/p1-0001.md
+  expect: exists and sha256 recorded
+  must_contain:
+  - '# '
+- id: A2
+  type: query
+  command: grep -n 'p1-0001' docs/p1-0001.md
+  expect: p1-0001
+  timeout: 60
+- id: A3
+  type: test
+  command: git diff --quiet -- src tests
+  expect: exit_code=0
+  timeout: 60
+constraints:
+  forbid:
+  - deploy_production
+  - send_external_message
+  - delete_data
+  - change_permissions
+  - rotate_credentials
+  scope:
+    env: local
+    paths:
+    - docs/**
+budget:
+  max_tokens: 250000
+  max_cost_usd: 4
+  max_wallclock_min: 90
+  max_rework: 2
+gates:
+- id: G1
+  action: push_test_branch
+  mode: allow_with_evidence
+status: NEW
+generated_by: contract-generator v0.1
+blueprint: docs
+slug: p1-0001
+generated_at: '2026-12-17T15:15:04.246386+00:00'

@@ -81,3 +81,24 @@ DeerFlow 把企微会话落在网关 SQLite 的 msgpack checkpoint 里（日志�
 - 桥接依赖网关 checkpoint 结构（msgpack ExtType code=5）；DeerFlow 升级若改结构，
   `--dry` 会立刻暴露，桥接失败只写 `bridge_error`，不影响派发主线。
 - 企微流式消息 10 分钟上限仍在；长任务继续走「派单 → 调度 → 验收器」。
+
+## 7. 休眠 stall 可观测性（2026-12-17 加固）
+
+背景：`T-2026-1212-0004` 第二次派发，`dispatched` 到 `agent_returned` 的
+wall clock 为 8h39m，而 agent 内部只报 43.9 s / 0 条消息；`T-2026-1212-0005`
+则耗时 2h17m 且成功 VERIFIED。说明 Mac 休眠/唤醒会把短任务拉成超长壁钟时间，
+而当时没有任何进度停滞信号，`subprocess` 的 timeout 在休眠期间也不可靠。
+
+处置（纯观测、不自动终止）：
+
+- `aiteam_dispatcher.py`：`STALL_WARN_SECONDS = 3600`；`running/` item 写入
+  `dispatched_at`，`agent_returned` 与 `dispatched` 事件带 `wall_seconds`；
+  每次 60 s 巡检执行 `check_stall()`，超阈值且未报过的任务 emit
+  `stall_suspected`（同一 `task_id`+`dispatched_at` 去重）。
+- `morning_report.py`：风险栏显示执行中任务耗时与近 24h stall 次数，
+  **不进「待决策」**（低打扰原则，不因观测项打扰董事长）。
+- 明确不设 kill switch：0005 证明长 wall clock 也可能是正常冷启动，
+  超时即杀会误伤；先可判定、再谈自愈（CMMI L2→L3 路径）。
+
+判据：隔离自测（临时目录，不污染 `events.jsonl`）构造 2h 假 running item
+→ 1 条 `stall_suspected`、二次调用去重后仍 1 条；真实晨报格式正常。

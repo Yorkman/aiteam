@@ -29,6 +29,11 @@ ENV = {**os.environ, "PATH": str(Path.home() / ".local" / "bin") + ":" + os.envi
 
 DISPATCH_TIMEOUT = 2100
 ACCEPT_TIMEOUT = 900
+# Observability only (not a kill switch): on an 8 GiB Intel Mac, sleep/wake can
+# stretch a 44 s agent call into an 8.6 h wall-clock gap with no visible signal.
+# 0004 attempt=2 exposed this. Report it, never auto-terminate a run: 0005 took
+# 2h17m wall clock and still VERIFIED, so a timeout-based kill would be wrong.
+STALL_WARN_SECONDS = 3600
 
 
 def utc_now() -> str:
@@ -130,8 +135,10 @@ def process(item_path_in: Path) -> int:
     except OSError:
         return 0
 
+    item["dispatched_at"] = utc_now()
+    running.write_text(json.dumps(item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     log(f"DISPATCH {task_id} attempt={attempts + 1} blueprint={item.get('blueprint')}")
-    emit("dispatched", task_id=task_id, attempt=attempts + 1, blueprint=item.get("blueprint"))
+    emit("dispatched", task_id=task_id, attempt=attempts + 1, blueprint=item.get("blueprint"), dispatched_at=item["dispatched_at"])
 
     cmd = [str(PY), "scripts/dispatch_task.py", "--task", task_id, "--model", "deepseek-v4-pro"]
     note = item.get("note", "")
@@ -141,7 +148,8 @@ def process(item_path_in: Path) -> int:
     if note:
         cmd += ["--note", note[:4000]]
     rc, out = run(cmd, DISPATCH_TIMEOUT)
-    emit("agent_returned", task_id=task_id, exit_code=rc, output_tail=out[-600:])
+    wall = int((datetime.now(timezone.utc) - datetime.fromisoformat(item["dispatched_at"]).astimezone(timezone.utc)).total_seconds())
+    emit("agent_returned", task_id=task_id, exit_code=rc, wall_seconds=wall, output_tail=out[-600:])
     if rc != 0:
         # A 504/timeout only means the HTTP connection died, NOT that the task
         # failed. Never escalate on transport status: settle by independent
@@ -199,6 +207,34 @@ def finish_failure(task_id: str, running: Path, item: dict, reason: str) -> int:
     return 0
 
 
+def check_stall() -> None:
+    """Emit one stall_suspected event per stuck running item; observe only."""
+    seen = set()
+    ev = P1 / "events.jsonl"
+    if ev.is_file():
+        for line in ev.read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(line)
+                if r.get("event") == "stall_suspected":
+                    seen.add((r.get("task_id"), r.get("dispatched_at")))
+            except Exception:
+                continue
+    now = datetime.now(timezone.utc)
+    for p in sorted((P1 / "running").glob("*.json")):
+        try:
+            item = json.loads(p.read_text(encoding="utf-8"))
+            at = item.get("dispatched_at")
+            if not at:
+                continue
+            wall = (now - datetime.fromisoformat(at).astimezone(timezone.utc)).total_seconds()
+            if wall > STALL_WARN_SECONDS and (item.get("task_id"), at) not in seen:
+                emit("stall_suspected", task_id=item.get("task_id"), dispatched_at=at,
+                     wall_seconds=int(wall), note="wall-clock stall, likely sleep/wake; not auto-terminated")
+                log(f"STALL_SUSPECTED {item.get('task_id')} wall={int(wall)}s")
+        except Exception:
+            continue
+
+
 def status() -> int:
     state = json.loads((P1 / "state.json").read_text(encoding="utf-8")) if (P1 / "state.json").is_file() else {}
     counts = {s: len(list((P1 / s).glob("*.json"))) for s in ("inbox", "queue", "running", "done", "failed")}
@@ -224,6 +260,7 @@ def main() -> int:
         return 0
     try:
         bridge_poll()   # P2: WeCom explicit-trigger -> queue (read-only, no new LaunchAgent)
+        check_stall()   # P2: wall-clock observability for sleep/wake-stretched runs
         p = pending()
         rc = 0 if p is None else process(p)
         if p is None:

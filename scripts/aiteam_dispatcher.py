@@ -125,6 +125,18 @@ def bridge_poll() -> None:
         log(f"BRIDGE_POLL_ERROR {str(exc)[:200]}")
 
 
+def receipt_poll() -> None:
+    """P2: stage one short WeCom completion receipt per settled task."""
+    try:
+        if not p2_config().get("receipt", {}).get("poll_from_dispatcher", False):
+            return
+        sys.path.insert(0, str(REPO / "scripts"))
+        from wecom_receipt import poll
+        poll()
+    except Exception as exc:
+        log(f"RECEIPT_POLL_ERROR {str(exc)[:200]}")
+
+
 def process(item_path_in: Path) -> int:
     item = json.loads(item_path_in.read_text(encoding="utf-8"))
     task_id = item["task_id"]
@@ -260,6 +272,7 @@ def main() -> int:
         return 0
     try:
         bridge_poll()   # P2: WeCom explicit-trigger -> queue (read-only, no new LaunchAgent)
+        receipt_poll()  # P2: settled task -> short programmatic WeCom receipt
         check_stall()   # P2: wall-clock observability for sleep/wake-stretched runs
         p = pending()
         rc = 0 if p is None else process(p)

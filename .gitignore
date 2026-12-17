@@ -30,3 +30,5 @@ __pycache__/
 # P2 runtime state (generated, not source of truth)
 .aiteam/p2/bridge_cursor.json
 .aiteam/p2/bridge_events.jsonl
+.aiteam/p2/receipts.jsonl
+.aiteam/p2/receipt_events.jsonl

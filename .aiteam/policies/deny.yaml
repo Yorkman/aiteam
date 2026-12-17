@@ -1,5 +1,11 @@
 version: 1
 default: deny
+# Chairman-authorised narrow exception (2026-12-18): scripts/wecom_receipt.py
+# stages ONE short, deterministic, idempotent completion receipt per settled
+# task into the platform's own notification_deliveries outbox.  It is a
+# programmatic operations path, not an agent action: it never goes through
+# gate.py, never lets an LLM compose the text, and never sends report bodies.
+# `send_external_message` below stays DENY for the AI team without exception.
 deny:
   - deploy_production
   - send_external_message

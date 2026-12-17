@@ -189,3 +189,79 @@ checkpoint 写入滞后），此时 0001 已于 23:38:59 收口为 `done`，桥�
 
 对 0002 的处理：它已按正常流程入队派发，**不手动中断**（尊重流程、保留
 可重复性证据），跑完后照常归档；新窗口从下一轮 60 s 巡检起生效。
+
+## 12. 企微「有效回答」可见性缺口与完成回执（2026-12-18 董事长授权）
+
+### 12.1 现象与根因
+
+董事长 12/17 23:13 / 23:22 两次在企微发 `派单：写一份 AI 团队当前能力边界说明`，
+窗口里只看到 `(No response from agent)`，而系统侧任务实际已闭环：
+
+| 证据 | 值 |
+|---|---|
+| `T-2026-1217-0001` | 23:15:04 入队 → 首轮 68 字 FAIL → 自动返工 → 23:38:57 **3 PASS** → `docs/p1-0001.md` 6533 B |
+| `T-2026-1217-0002` | 23:40:36 迟到回声入队 → 23:51:28 **3 PASS** → `docs/p1-0002.md` 4991 B |
+| 终态 | `health 200`、队列全空、`done:6 / failed:1`、工作区干净 |
+
+根因是**两条独立路径 + 一条治理边界**：
+
+1. 企微 inbound 由 `wecom` channel 自己起一个 LLM run 试图直接回答；该 run 与
+   派单 run 争用 Redis producer lease，未产出文本，上游 `manager.py` 遂填占位
+   `(No response from agent)`。
+2. 派单走 `wecom_bridge.py` 只读 checkpoint → P1 合同 → 调度器 → 独立验收，
+   交付物落 `docs/**`，按 V4 治理**永不向企微发消息**（Gate `send_external_message`
+   DENY）。
+
+即：**执行成功、验收通过，但结果没有回到董事长派单的那个窗口**。这是交付可见性
+缺口，不是执行失败；此前 §10/§11 把它记成"端到端闭环"是不够诚实的。
+
+### 12.2 授权与边界
+
+董事长 2026-12-18 选择「开启完成回执（推荐）」。据此开一个**程序化窄口子**，
+不是给 AI 团队扩权：
+
+- 唯一写入方：`scripts/wecom_receipt.py`，由 P1 dispatcher 每 60 s 调用；
+- 复用平台自带 `notification_deliveries` outbox 与 `NotificationDeliveryWorker`
+  （自带 ACK 校验、重试、UNIQUE 幂等），**不改上游代码、不重启容器、不新建 WS**；
+- 文本由本地结构化字段拼装（任务号 / verdict / PASS·FAIL·UNVERIFIED / 产物路径 /
+  sha256 前 12 位），**非 LLM 生成**、单行 ≤160 字符、无 markdown、无报告正文、无凭据；
+- 只回执已收口状态（VERIFIED / ESCALATED），中间状态不打扰；
+- 幂等两层：本地 `receipts.jsonl` 账本 + 表 UNIQUE
+  `(source_kind, source_key, event, provider, target)`；
+- `receipt.baseline_at` 之后收口的任务才自动回执，**历史任务不补刷**；
+  显式 `--task` 可单独补发一次；
+- `deny.yaml` 的 `send_external_message` 对 AI 团队**仍为 DENY**，此脚本不经
+  `gate.py`；`write_production_db` 同理，仅允许本脚本写该 outbox 表。
+
+### 12.3 落地与验收证据
+
+| 检查 | 结果 |
+|---|---|
+| `wecom_receipt.py --selftest`（10 项格式/确定性/升级标注） | 10/10 PASS |
+| `--dry` 自动扫描（baseline 之后无新任务、历史不补刷） | 0 条待发 |
+| 显式补发 `T-2026-1217-0002` | `inserted: true`，文本 93 字符 |
+| outbox 行 | `status=sent`、`attempts=0`、`last_error=null`、`sent_at=2026-12-17 17:51:41Z` |
+| 本地账本幂等 | 二次执行 → `already in local ledger` |
+| DB UNIQUE 幂等 | 绕过账本重放同键 → `inserted: 0` 两次 |
+| dispatcher 集成 | `--once` → `healthy:true / idle:true` |
+| 库内回执行总数 | 1（`sent`），无刷屏 |
+
+企微侧实际呈现（平台 zh-CN runtime 模板 + 我们的结果行）：
+
+```
+任务“AI 团队交付回执”
+已完成。
+结果：T-2026-1217-0002｜VERIFIED｜PASS 3 / FAIL 0 / UNVERIFIED 0｜docs/p1-0002.md｜sha256 582699090cb8…
+在 DeerFlow 的对话页查看详情。
+```
+
+末行是平台自带模板文案（不改上游），其余为确定性回执。
+
+### 12.4 诚实边界
+
+- 本次只补发 1 条真实回执，**IM 自动触发 → 自动回执的完整新任务尚未实跑**；
+  下一次新派单才会验证 `poll()` 自动路径。
+- `(No response from agent)` 占位文本与租约竞争**未从根上消除**（本次选择的是
+  最小改动方案，未改 `manager.py`）；若董事长后续觉得仍碍眼，可按 §12 授权
+  范围再做「触发词不启聊天 run」的上游小改。
+- 回执只报"结果摘要 + 产物定位"，不把全文推到企微；完整交付物仍在 `docs/**`。

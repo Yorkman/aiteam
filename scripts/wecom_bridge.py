@@ -26,7 +26,7 @@ import hashlib
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -147,13 +147,37 @@ def inflight_goal(goal: str) -> list[str]:
     return found
 
 
+def recent_verified(goal: str, minutes: int = 30) -> list[str]:
+    """Catch a *late echo*: WeCom checkpoints can lag ~18 min behind an inbound.
+
+    A chairman re-send that was typed while the bot showed 'Working on it...'
+    can land in the checkpoint after the original goal is already done. Skip it
+    only inside a short window; outside the window the same goal can be issued
+    again (chairman's word is never permanently blocked).
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+    found = []
+    for p in (P1 / "done").glob("*.json"):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if d.get("goal") != goal or not d.get("finished_at"):
+                continue
+            if datetime.fromisoformat(d["finished_at"]).astimezone(timezone.utc) >= cutoff:
+                found.append(f"{d.get('task_id')}(verified)")
+        except Exception:
+            continue
+    return found
+
+
 def handle(msg: dict) -> str | None:
     goal = trigger_goal(msg["text"])
     if not goal:
         return None
     inflight = inflight_goal(goal)
-    if inflight:
-        emit("bridge_duplicate_skipped", goal=goal, inflight=inflight, checkpoint=msg["checkpoint"])
+    recent = recent_verified(goal)
+    if inflight or recent:
+        emit("bridge_duplicate_skipped", goal=goal, inflight=inflight,
+             recent_verified=recent, checkpoint=msg["checkpoint"])
         return None
     proc = subprocess.run(
         [str(PY), "scripts/new_task.py", goal],

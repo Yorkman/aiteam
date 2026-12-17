@@ -72,7 +72,13 @@ class Client:
             "assistant_id": "lead_agent",
             "input": {"messages": [{"role": "user", "content": prompt}]},
             "config": {"configurable": {"thread_id": thread_id}},
-            "context": {"model_name": model, "thinking_enabled": True, "subagent_enabled": True},
+            # Keep the dispatch chain lean. The WeCom channel already disabled
+            # these three context switches during the P0 slow-response fix; this
+            # chain still forced thinking/subagent on, which spawns extra model
+            # calls and extra runs. On an 8 GiB Intel Mac, concurrent runs make
+            # the Redis stream producer lease expire (gateway cancels the owner,
+            # WeCom then shows "(No response from agent)"). Evidence: 2026-12-17.
+            "context": {"model_name": model, "thinking_enabled": False, "is_plan_mode": False, "subagent_enabled": False},
             "stream_mode": ["values"],
         }
         status, data = self.request("POST", "/api/runs/wait", body, timeout=1800)

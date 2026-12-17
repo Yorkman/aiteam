@@ -118,3 +118,33 @@ checkpoint 更新后按新消息 index 生成第二份合同，在 8 GiB 机器�
 
 判据：隔离自测（临时目录）返回 `None` 且写出一条 `bridge_duplicate_skipped`；
 真实环境由 60 s dispatcher 顺带轮询，无需新增 LaunchAgent。
+
+## 9. 「(No response from agent)」根因与处置（2026-12-17 23:35）
+
+现象：董事长 23:13 派单、23:22 因看到 "Working on it..." 又发一次同一句话，
+企微两次显示 `(No response from agent)`。同时派单首轮 `agent_report` 只有
+68 字符（刚读完执行准则就断）。
+
+**同一根因，不是通道/绑定/网络故障**：网关日志出现
+`Redis stream producer lease expired for run ...; cancelling its owner`
+（15:18:04、15:25:18、15:25:33）与
+`RuntimeError('Redis stream producer lease was lost for run ...')`。
+企微聊天路径（`thread_id=ce8a3c40...` 的 `runs.stream`）与派单路径
+（`thread_id=task-T-...` 的 `/api/runs/wait`）在 8 GiB Intel Mac 上**并发多个 run**，
+CPU/内存争抢使 Redis 流生产者的心跳租约过期，网关主动取消 run owner，
+通道遂以 24 字符 `(No response from agent)` 收尾（与日志 `response_len=24` 对应）。
+`health/ready`、WS 认证、绑定、看门狗全程正常。
+
+处置（纯软件、零扩权、不改 DeerFlow 平台）：
+
+1. 行为规范：**派单后不要在企微追问或重发**。桥接已把触发词转成合同，
+   聊天路径再跑一次就是多余 run；看晨报/产物即可（低打扰原则）。
+2. `scripts/deerflow_api.py` 的 `wait_run` 请求上下文改为
+   `thinking_enabled/is_plan_mode/subagent_enabled: False`——此前企微通道
+   在 P0 慢响应修复中已关三项，派发链路仍强制开两项，导致每任务多轮
+   模型调用与额外 run，放大租约竞争。合同、验收器、Gate 一律不变。
+3. `wecom_bridge.py` 的 `inflight_goal()`（§8）阻止重发生成第二份合同。
+
+不做的：不设并发多 Agent、不改平台 lease 参数、不主动向企微发消息
+（Gate 仍 DENY `send_external_message`）。若租约竞争持续复现，唯一根治是
+硬件升级（≥32 GB / 云 VM），届时用真实负载数据决策。

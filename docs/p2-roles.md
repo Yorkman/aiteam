@@ -102,3 +102,19 @@ wall clock 为 8h39m，而 agent 内部只报 43.9 s / 0 条消息；`T-2026-121
 
 判据：隔离自测（临时目录，不污染 `events.jsonl`）构造 2h 假 running item
 → 1 条 `stall_suspected`、二次调用去重后仍 1 条；真实晨报格式正常。
+
+## 8. IM 重发去重（2026-12-17 首次真实派单暴露）
+
+董事长 23:13 发 `派单：写一份 AI 团队当前能力边界说明`，桥接 23:15:04 正确
+生成 `T-2026-1217-0001` 并入队；约 9 分钟后因企微仍显示 "Working on it..."
+又发了一次**同一句话**（网关日志两次 `text_len=20`）。若无去重，桥接会在
+checkpoint 更新后按新消息 index 生成第二份合同，在 8 GiB 机器上白跑一轮。
+
+处置：`wecom_bridge.py::inflight_goal()` 在 `handle()` 前检查
+`inbox/queue/running` 是否已有相同 goal；有则 emit `bridge_duplicate_skipped`
+（带 `inflight` 证据）并跳过，**不擅自拦截已收口目标的再次派发**——董事长的
+原话始终有效，只在未收口阶段避免重复消耗。`seen` 指纹仍按 `index:text` 记录，
+所以该消息不会被反复重放。
+
+判据：隔离自测（临时目录）返回 `None` 且写出一条 `bridge_duplicate_skipped`；
+真实环境由 60 s dispatcher 顺带轮询，无需新增 LaunchAgent。

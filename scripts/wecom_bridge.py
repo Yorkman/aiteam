@@ -128,9 +128,32 @@ def trigger_goal(text: str) -> str | None:
     return None
 
 
+def inflight_goal(goal: str) -> list[str]:
+    """IM re-sends are common while the bot shows 'Working on it...'.
+
+    Skip a duplicate trigger only while the same goal is NOT yet settled
+    (inbox/queue/running). A settled goal can be deliberately re-issued; the
+    chairman's word is never silently blocked.
+    """
+    found = []
+    for state in ("inbox", "queue", "running"):
+        for p in (P1 / state).glob("*.json"):
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if d.get("goal") == goal:
+                found.append(f"{d.get('task_id')}({state})")
+    return found
+
+
 def handle(msg: dict) -> str | None:
     goal = trigger_goal(msg["text"])
     if not goal:
+        return None
+    inflight = inflight_goal(goal)
+    if inflight:
+        emit("bridge_duplicate_skipped", goal=goal, inflight=inflight, checkpoint=msg["checkpoint"])
         return None
     proc = subprocess.run(
         [str(PY), "scripts/new_task.py", goal],

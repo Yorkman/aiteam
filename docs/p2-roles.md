@@ -265,3 +265,72 @@ checkpoint 写入滞后），此时 0001 已于 23:38:59 收口为 `done`，桥�
   最小改动方案，未改 `manager.py`）；若董事长后续觉得仍碍眼，可按 §12 授权
   范围再做「触发词不启聊天 run」的上游小改。
 - 回执只报"结果摘要 + 产物定位"，不把全文推到企微；完整交付物仍在 `docs/**`。
+
+## 13. 普通聊天也回 `(No response from agent)`：Redis 30 秒硬租约（2026-12-23）
+
+### 13.1 现象
+
+12/23 截图：回执已正常送达（`T-2026-1218-0001 ｜ VERIFIED ｜ 3 PASS`），
+但两条**普通聊天**（非派单触发词）都只得到 `(No response from agent)`：
+
+| 董事长消息 | 时间 | 结果 |
+|---|---|---|
+| 在哪查看结果啊？ | 12/18 13:11 CST | `(No response from agent)` |
+| 为什么这台电脑的风扇一直转？是在运行什么高负载的任务么？ | 12/23 10:27 CST | `(No response from agent)` |
+
+### 13.2 根因（两条日志逐秒对齐，模式完全一致）
+
+```
+02:27:39  [Bus] inbound enqueued: channel=wecom, text_len=28
+02:27:42  Run created -> running, model=deepseek-flash
+02:27:46  httpx POST https://api.deepseek.com/ 200 OK
+02:28:29  Redis stream producer lease expired for run ...; cancelling its owner
+02:28:30  Run -> interrupted / was cancelled
+02:29:46  [Manager] streaming response completed: response_len=24, error=None
+          ^ 24 字符正好是 "(No response from agent)"
+```
+12/18 那条同样是 `05:12:01` DeepSeek 200 → `05:12:34` lease expired（33 s）。
+
+根因不是派单并发（§9），而是**单个普通聊天 run 也撞上同一个硬租约**：
+`deerflow/runtime/stream_bridge/redis.py::_PRODUCER_LEASE_SECONDS = 30`，
+续约每 10 s 一次；这台 8 GiB Intel Mac 上 DeepSeek 首 token 之前事件循环
+被饿死 30+ 秒，续约任务错过 deadline，`_cancel_lost_producer()` 直接
+`owner_task.cancel()`，run 在**任何 AI 文本产生之前**被中断，
+`manager.py` 遂填 24 字符占位文本。§9 的 `wait_run` 三项 context 收敛只
+减少了并发 run，**没有触及这个 30 s 上限**，所以普通聊天依然会复发。
+
+### 13.3 处置
+
+把租约宽限期从 30 s 调到 300 s（续约仍每 10 s 一次，仅放宽 deadline）：
+
+- 本地源码 `deer-flow/backend/packages/harness/deerflow/runtime/stream_bridge/redis.py`
+  改 `_PRODUCER_LEASE_SECONDS = 300`（附根因注释）；
+- `docker cp` 同一文件到 `deer-flow-gateway` 容器内路径并 `docker restart`；
+  容器内改前原件备份在 `aiteam-runtime/redis.py.pre-lease-fix.bak`；
+- **不改 config.yaml、不改 Gate、不加权限、不加脚本**。
+
+注意：容器内是 `docker cp` 补丁，**镜像重建会丢**；本地源码已同步修改，
+将来 rebuild 会自然带上。单 worker 部署，租约放宽无并发副作用
+（`_PRODUCER_TRACKING_MIN_TTL_SECONDS` 随之变 1200 s，无害）。
+
+### 13.4 验收
+
+| 检查 | 结果 |
+|---|---|
+| 真实 LLM run（`deerflow_api.py --thread lease-fix-verify-20261223`） | **耗时 60 s**（远超旧 30 s 租约）仍成功 |
+| AI 文本 | `我是 DeerFlow 2.0，一个开源超级智能体，可以帮你做联网搜索与调研…`（63 output tokens） |
+| 重启后 `lease expired` 日志 | 0 条 |
+| 网关启动 | `Stream bridge initialised: redis`、`Uvicorn running`、`/health 200`、`healthy` |
+| 企微 | `WebSocket connection established` → `Authentication successful`，`wecom running=True` |
+| LaunchAgent | dispatcher / watchdog 均 `last exit code=0` |
+| dispatcher 状态 | `healthy:true / idle:true` |
+
+### 13.5 顺带回答"风扇为什么一直转"
+
+不是当前有高负载任务：实测容器 CPU `gateway 0.96% / redis 4.57% / nginx 0% /
+frontend 0%`，队列全空、`done:7 / failed:1`。真实来源是三件事叠加：
+① Colima 的 macOS Virtualization.Framework VM（x86_64 + virtiofs）**常驻**；
+② dispatcher / bridge / receipt / watchdog 每 60 s / 300 s 的低频轮询；
+③ 12/18 那次 `T-2026-1218-0001`（讲话稿）单轮跑了 **1896 s（31 分钟）**
+并在最后 HTTP 读超时，那一整天风扇响是正常的。本次网关重启冷启动又花了
+约 5 分钟（tiktoken 预热超时、SQLite migration、LangGraph 初始化），也会短暂拉高。

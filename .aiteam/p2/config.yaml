@@ -32,6 +32,10 @@ bridge:
   # normal chat still goes to Amao unchanged. Never sends anything to WeCom.
   poll_from_dispatcher: true
   docker_container: deer-flow-gateway
+  # Gateway restarts re-emit old checkpoints with fresh fingerprints. Never
+  # replay a goal that already has a VERIFIED task (explicit aiteam-task is
+  # unaffected). See docs/p2-roles.md section 14.
+  skip_historical_duplicates: true
 
 # Chairman-authorised narrow exception (2026-12-18): one short programmatic
 # completion receipt per settled task, pushed through the platform's OWN

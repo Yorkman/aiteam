@@ -334,3 +334,72 @@ frontend 0%`，队列全空、`done:7 / failed:1`。真实来源是三件事叠�
 ③ 12/18 那次 `T-2026-1218-0001`（讲话稿）单轮跑了 **1896 s（31 分钟）**
 并在最后 HTTP 读超时，那一整天风扇响是正常的。本次网关重启冷启动又花了
 约 5 分钟（tiktoken 预热超时、SQLite migration、LangGraph 初始化），也会短暂拉高。
+
+## 14. 企微「一直 Working on it / 不回答」：并发沙箱打满 4 核 + 10 分钟流式窗口（2026-12-23 下午）
+
+### 14.1 现象
+
+14:22 董事长问「现在你可以正常工作了吗」，窗口只回 `Working on it...` 后无下文；
+此前 13:11 / 10:27 两条普通聊天为 `(No response from agent)`。董事长明确表示
+「不明白你说的问题」并要求立即解决，否则考虑更换方案。
+
+### 14.2 根因（与 §13 的 30 秒租约无关，今天 `lease expired` 为 0 条）
+
+三重叠加，逐条有日志证据：
+
+1. **历史派单重放**：上午修租约时重启网关，企微会话的 checkpoint 变成
+   `1f1fe995-bac2-6bff-82c8-1e3d29b1f934`，历史触发词获得新消息指纹，
+   桥接 `seen` 认不出，`recent_verified()` 只有 30 分钟窗口挡不住 6 天前的目标。
+   14:24:02 / 14:24:10 两条 12/17、12/18 的旧目标被重新入队
+   （`T-2026-1223-0001/0002`）。
+2. **并发沙箱打满 CPU**：06:32:52 日志 `Created sandbox 1a598841247ecedd for
+   thread ce8a3c40...`（企微聊天 run）与 `Created sandbox 30d5e8985080757f for
+   thread task-T-2026-1223-0001`（派单 run）。两个 sandbox 各 500%/649% CPU、
+   gateway 222%、redis 105%；`docker ps` 都超时 10 秒；出现
+   `Repetitive tool calls detected` 与反复 `AIO sandbox recovery`。
+3. **企微 10 分钟流式窗口过期**：聊天 run 未能在窗口内产出最终文本，
+   企微先展示 `Working on it...`，随后所有 `reply_stream` 更新被拒：
+   `errcode=846608, stream message update expired (>10 minutes), cannot update`。
+   该僵尸流式队列在内存里持续重试（text_len 25→146，每分钟约 13 次 outbound）。
+
+即：**AI 团队自己重跑历史任务，把董事长聊天的算力抢光了，回答超过 10 分钟，
+企微把那条流作废**。§12 的完成回执、§13 的 300 秒租约都没问题，问题在并发准入。
+
+### 14.3 处置（即时止损 + 两条永久护栏）
+
+止损：移除排队重复项、终止重放派发、`docker rm -f` 两个 sandbox/netproxy 容器；
+`docker restart deer-flow-gateway` 清掉内存中的僵尸流式队列（190 s 冷启动，
+容器内 300 s 租约补丁不丢）。
+
+护栏（可回滚，均不动 Gate、不改 config.yaml 上游、不新建权限）：
+
+- `wecom_bridge.py` 新增 `historical_verified()`，`handle()` 在
+  `skip_historical_duplicates: true` 时跳过任何「已有 VERIFIED 同目标」的触发词，
+  事件记录 `historical_verified` 字段；显式 `aiteam-task` 旁路不受影响。
+- `aiteam_dispatcher.py` 新增 `active_sandboxes()`：派单前若存在
+  `deer-flow-sandbox-*` 容器（或 docker 无响应），发 `dispatch_deferred` 并延后派单，
+  **董事长聊天优先**。任务不丢失，沙箱回收后下一轮 60 s 自动派发。
+
+配置：`.aiteam/p2/config.yaml` bridge 段加 `skip_historical_duplicates: true`。
+
+### 14.4 验收
+
+| 检查 | 结果 |
+|---|---|
+| 护栏自测：两个历史目标 | 均命中 `historical_verified`；全新目标不被误挡 |
+| 真实 LLM run（`chatfix-verify-20261223`） | **36.6 s** 产出「能正常工作，我已准备好帮你处理任务…」 |
+| 重启后 `lease expired` / `846608` / outbound 噪音 | 0 / 0 / 0 |
+| 网关启动 | `Stream bridge initialised: redis`、`Uvicorn running`、`WebSocket connection established`、`Authentication successful`、`/health 200` |
+| 企微通道 | `enabled:true / running:true`，watchdog 手动 `check` → `healthy:true` |
+| 真实桥接轮询（重启后 dispatcher `--once`） | 队列保持 `0/0/0`，`seen` 19 条，无重放 |
+| dispatcher | `healthy:true / idle:true`，`last exit code=0` |
+
+watchdog 曾有一轮 `last exit code=1`，原因是重启期间 `/api/v1/auth/initialize` 返回
+502，属预期瞬态；重启完成后手动 check 已 healthy，下一轮 300 s 自动恢复。
+
+### 14.5 诚实边界
+
+- 14:22 那条消息**无法补发**：企微流式消息 10 分钟窗口已过期（平台限制，
+  非本地可修复），必须由董事长再发一句新消息验证。
+- 本次是并发资源争抢，机制上已由「活跃沙箱时禁止派单」硬护栏防复发；
+  §13 的租约修复与 §12 的完成回执均保持有效。

@@ -169,15 +169,36 @@ def recent_verified(goal: str, minutes: int = 30) -> list[str]:
     return found
 
 
+def historical_verified(goal: str) -> list[str]:
+    """A gateway restart can re-emit an old checkpoint under a new id, so every
+    message gets a fresh fingerprint and `seen` no longer recognises it. Without
+    this guard a days-old trigger is replayed as a brand new task (2026-12-23:
+    two 12/17-12/18 goals were re-queued 6 days later). Only the bridge is
+    guarded; an explicit re-issue via `aiteam-task` bypasses it entirely.
+    """
+    found = []
+    for p in (P1 / "done").glob("*.json"):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if d.get("goal") == goal and (d.get("result") or {}).get("verdict") == "VERIFIED":
+                found.append(str(d.get("task_id")))
+        except Exception:
+            continue
+    return found
+
+
 def handle(msg: dict) -> str | None:
     goal = trigger_goal(msg["text"])
     if not goal:
         return None
     inflight = inflight_goal(goal)
     recent = recent_verified(goal)
-    if inflight or recent:
+    historical = (historical_verified(goal)
+                  if config().get("bridge", {}).get("skip_historical_duplicates", True) else [])
+    if inflight or recent or historical:
         emit("bridge_duplicate_skipped", goal=goal, inflight=inflight,
-             recent_verified=recent, checkpoint=msg["checkpoint"])
+             recent_verified=recent, historical_verified=historical,
+             checkpoint=msg["checkpoint"])
         return None
     proc = subprocess.run(
         [str(PY), "scripts/new_task.py", goal],

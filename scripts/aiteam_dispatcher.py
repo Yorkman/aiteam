@@ -247,6 +247,27 @@ def check_stall() -> None:
             continue
 
 
+def active_sandboxes() -> list[str]:
+    """A live AIO sandbox means a live DeerFlow run (usually the WeCom chat).
+
+    On this 4-core / 8 GiB host two concurrent sandboxes saturate the CPU, the
+    chat run stalls past WeCom's 10-minute stream window and its reply is
+    rejected (errcode 846608: stream message update expired). Defer queued
+    tasks instead of competing with the chairman. If docker cannot answer in
+    time, be conservative and defer as well.
+    """
+    try:
+        out = subprocess.run(
+            ["docker", "ps", "--filter", "name=deer-flow-sandbox-", "--format", "{{.Names}}"],
+            capture_output=True, text=True, timeout=15,
+        )
+        if out.returncode != 0:
+            return ["unknown"]
+        return [x for x in out.stdout.splitlines() if x.strip()]
+    except Exception:
+        return ["unknown"]
+
+
 def status() -> int:
     state = json.loads((P1 / "state.json").read_text(encoding="utf-8")) if (P1 / "state.json").is_file() else {}
     counts = {s: len(list((P1 / s).glob("*.json"))) for s in ("inbox", "queue", "running", "done", "failed")}
@@ -275,6 +296,13 @@ def main() -> int:
         receipt_poll()  # P2: settled task -> short programmatic WeCom receipt
         check_stall()   # P2: wall-clock observability for sleep/wake-stretched runs
         p = pending()
+        if p is not None:
+            busy = active_sandboxes()
+            if busy:
+                emit("dispatch_deferred", reason="active_sandbox", sandboxes=busy,
+                     task_id=json.loads(p.read_text(encoding="utf-8")).get("task_id"))
+                log(f"DEFER dispatch: live sandbox {busy}, chairman chat has priority")
+                p = None
         rc = 0 if p is None else process(p)
         if p is None:
             write_state(healthy=True, idle=True)
